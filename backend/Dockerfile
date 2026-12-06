@@ -1,23 +1,24 @@
 FROM python:3.12-slim-bookworm AS base
 
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /bin/
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH="/app" \
-    POETRY_VERSION=2.2.1 \
-    POETRY_NO_INTERACTION=1 \
-    POETRY_VIRTUALENVS_CREATE=false
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT="/opt/venv" \
+    PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /app
 
-RUN pip install "poetry==$POETRY_VERSION"
-
-COPY pyproject.toml poetry.lock ./
+COPY pyproject.toml uv.lock ./
 
 # ================= DEVELOPMENT =================
 FROM base AS dev
-RUN poetry install --no-root --no-interaction --no-ansi
+RUN uv sync --locked --no-install-project
 
 # ================= PRODUCTION =================
-FROM base AS dev
-RUN poetry install --no-root --no-interaction --no-ansi
+FROM base AS prod
+RUN uv sync --locked --no-dev --no-install-project
 COPY . .
