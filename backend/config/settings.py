@@ -116,6 +116,7 @@ ADMIN_REORDER = [
         "label": "💳 Платежи и Промокоды",
         "models": [
             "core.Tariff",
+            "core.StarsTariff",
             "core.Transaction",
             "core.Promocode",
             "core.Referral",

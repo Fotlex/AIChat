@@ -1,24 +1,67 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { useTariffStore } from "@/store/tariff";
-import { createPayment } from "@/api/tariffApi";
+import { useUserStore } from "@/store/user";
+import {
+  createPayment,
+  createStarsPayment,
+  getPaymentStatus,
+} from "@/api/tariffApi";
+import { useTelegram } from "@/composables/useTelegram";
+import { useToast } from "@/composables/useToast";
 import TariffCard from "@/components/TariffCard.vue";
+import type { Tariff } from "@/types";
 
 const tariffStore = useTariffStore();
+const userStore = useUserStore();
+const { isTelegramMiniApp, openInvoice } = useTelegram();
+const { showToast } = useToast();
+
 const isPaying = ref(false);
 
 onMounted(() => {
   tariffStore.loadTariffs();
 });
 
-const handleSelectTariff = async (tariff: any) => {
+const waitForStarsPayment = async (transactionId: string): Promise<boolean> => {
+  for (let i = 0; i < 6; i++) {
+    try {
+      const { status } = await getPaymentStatus(transactionId);
+      if (status === "success") return true;
+      if (status === "failed") return false;
+    } catch {
+    }
+    await new Promise((resolve) => setTimeout(resolve, 450));
+  }
+  return false;
+};
+
+const handleSelectTariff = async (tariff: Tariff) => {
   if (isPaying.value) return;
   isPaying.value = true;
+
   try {
-    const res = await createPayment(tariff.id);
-    window.location.href = res.payment_url;
+    if (isTelegramMiniApp) {
+      const res = await createStarsPayment(tariff.id);
+      const status = await openInvoice(res.invoice_url);
+
+      if (status === "paid") {
+        const confirmed = await waitForStarsPayment(res.transaction_id);
+        await userStore.fetchUser();
+        if (confirmed) {
+          showToast(`Баланс пополнен на ${tariff.reward} 💎`, "success");
+        } else {
+          showToast("Платёж обрабатывается, баланс скоро обновится", "success");
+        }
+      } else if (status === "failed") {
+        showToast("Оплата не прошла", "error");
+      }
+    } else {
+      const res = await createPayment(tariff.id);
+      window.location.href = res.payment_url;
+    }
   } catch (e) {
-    alert("Ошибка при создании платежа");
+    showToast("Ошибка при создании платежа", "error");
   } finally {
     isPaying.value = false;
   }

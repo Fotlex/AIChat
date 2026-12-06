@@ -8,10 +8,16 @@ from .character import (
     toggle_favorite_view,
 )
 from .chat import chat_list_view, chat_messages_view, message_send_view
-from .payment import create_payment_view, tariff_list_view, yookassa_webhook_view
+from .payment import (
+    create_payment_view,
+    create_stars_payment_view,
+    payment_status_view,
+    tariff_list_view,
+    yookassa_webhook_view,
+)
 from .user import (
-    current_user_view,
     claim_daily_bonus_view,
+    current_user_view,
     redeem_promocode_view,
     settings_info_view,
     update_llm_view,
@@ -42,5 +48,7 @@ urlpatterns = [
     path("chats/character/<int:character_id>/send/", message_send_view),
     path("tariffs/", tariff_list_view),
     path("payments/create/", create_payment_view),
+    path("payments/stars/create/", create_stars_payment_view),
+    path("payments/<uuid:transaction_id>/status/", payment_status_view),
     path("webhooks/yookassa/", yookassa_webhook_view),
 ]

@@ -20,7 +20,8 @@
 
     <div class="tariff-card__footer">
       <span class="tariff-card__price"
-        >{{ tariff.cost.toLocaleString("ru-RU") }} ₽</span
+        >{{ tariff.cost.toLocaleString("ru-RU") }}
+        {{ tariff.currency === "XTR" ? "⭐" : "₽" }}</span
       >
       <span class="tariff-card__arrow">→</span>
     </div>

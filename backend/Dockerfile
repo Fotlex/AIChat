@@ -5,8 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH="/app" \
     POETRY_VERSION=2.2.1 \
     POETRY_NO_INTERACTION=1 \
-    POETRY_VIRTUALENVS_CREATE=false \
-    POETRY_CACHE_DIR=/opt/poetry_cache
+    POETRY_VIRTUALENVS_CREATE=false
 
 WORKDIR /app
 
@@ -16,8 +15,7 @@ COPY pyproject.toml poetry.lock ./
 
 # ================= DEVELOPMENT =================
 FROM base AS dev
-RUN id=aichat-poetry,target=/opt/poetry_cache \
-    poetry install --no-root --no-interaction --no-ansi
+RUN poetry install --no-root --no-interaction --no-ansi
 
 # ================= PRODUCTION =================
 FROM base AS dev

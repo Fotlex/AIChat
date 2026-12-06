@@ -1,27 +1,54 @@
+import logging
+
 import orjson
 from config.utils import R400, fast_json
 from django.db.models import F
 from django.views.decorators.csrf import csrf_exempt
 
 from apps.core.decorators import jwt_auth
-from apps.core.models import Tariff, Transaction, User
-from apps.core.services.payment import create_yookassa_payment, get_yookassa_payment
+from apps.core.models import StarsTariff, Tariff, Transaction, User
+from apps.core.services.payment import (
+    create_telegram_stars_invoice,
+    create_yookassa_payment,
+    get_yookassa_payment,
+)
+
+logger = logging.getLogger(__name__)
 
 
 @jwt_auth(methods=["GET"])
 async def tariff_list_view(request):
-    tariffs = [
-        {
-            "id": t["id"],
-            "name": t["name"],
-            "cost": float(t["cost"]),
-            "reward": t["reward"],
-            "photo": f"/media/{t['photo']}" if t["photo"] else None,
-        }
-        async for t in Tariff.objects.filter(is_active=True)
-        .order_by("sort_order", "cost")
-        .values()
-    ]
+    provider = request.GET.get("provider", Transaction.ProviderChoices.YOOKASSA)
+
+    if provider == Transaction.ProviderChoices.TELEGRAM_STARS:
+        tariffs = [
+            {
+                "id": t["id"],
+                "name": t["name"],
+                "cost": t["cost"],
+                "reward": t["reward"],
+                "photo": f"/media/{t['photo']}" if t["photo"] else None,
+                "currency": "XTR",
+            }
+            async for t in StarsTariff.objects.filter(is_active=True)
+            .order_by("sort_order", "cost")
+            .values()
+        ]
+    else:
+        tariffs = [
+            {
+                "id": t["id"],
+                "name": t["name"],
+                "cost": float(t["cost"]),
+                "reward": t["reward"],
+                "photo": f"/media/{t['photo']}" if t["photo"] else None,
+                "currency": "RUB",
+            }
+            async for t in Tariff.objects.filter(is_active=True)
+            .order_by("sort_order", "cost")
+            .values()
+        ]
+
     return fast_json(tariffs)
 
 
@@ -40,6 +67,7 @@ async def create_payment_view(request):
     transaction = await Transaction.objects.acreate(
         user_id=request.user_id,
         tariff_id=tariff.id,
+        provider=Transaction.ProviderChoices.YOOKASSA,
         amount=tariff.cost,
         reward=tariff.reward,
         status=Transaction.StatusChoices.PENDING,
@@ -62,6 +90,63 @@ async def create_payment_view(request):
     )
 
 
+@jwt_auth(methods=["POST"])
+async def create_stars_payment_view(request):
+    try:
+        data = orjson.loads(request.body)
+        tariff_id = data.get("tariff_id")
+    except orjson.JSONDecodeError:
+        return R400
+
+    tariff = await StarsTariff.objects.filter(id=tariff_id, is_active=True).afirst()
+    if not tariff:
+        return fast_json({"error": "Tariff not found"}, status=404)
+
+    transaction = await Transaction.objects.acreate(
+        user_id=request.user_id,
+        stars_tariff_id=tariff.id,
+        provider=Transaction.ProviderChoices.TELEGRAM_STARS,
+        amount=tariff.cost,
+        reward=tariff.reward,
+        status=Transaction.StatusChoices.PENDING,
+    )
+
+    description = f"Начисление {tariff.reward} монет по тарифу «{tariff.name}»"
+    try:
+        invoice_url = await create_telegram_stars_invoice(
+            title=tariff.name,
+            description=description,
+            payload=str(transaction.id),
+            stars_amount=tariff.cost,
+        )
+    except Exception as e:
+        logger.error("Failed to create Telegram Stars invoice: %s", str(e), exc_info=True)
+        await Transaction.objects.filter(id=transaction.id).aupdate(
+            status=Transaction.StatusChoices.FAILED
+        )
+        return fast_json({"error": "Ошибка создания счета Telegram Stars"}, status=400)
+
+    return fast_json(
+        {
+            "transaction_id": str(transaction.id),
+            "invoice_url": invoice_url,
+        }
+    )
+
+
+@jwt_auth(methods=["GET"])
+async def payment_status_view(request, transaction_id):
+    tx = (
+        await Transaction.objects.filter(id=transaction_id, user_id=request.user_id)
+        .values("status")
+        .afirst()
+    )
+    if not tx:
+        return fast_json({"error": "Transaction not found"}, status=404)
+
+    return fast_json({"status": tx["status"]})
+
+
 @csrf_exempt
 async def yookassa_webhook_view(request):
     if request.method != "POST":
@@ -79,7 +164,8 @@ async def yookassa_webhook_view(request):
         actual_payment = await get_yookassa_payment(yk_payment_id)
 
         transaction = await Transaction.objects.filter(
-            provider_payment_id=yk_payment_id
+            provider_payment_id=yk_payment_id,
+            provider=Transaction.ProviderChoices.YOOKASSA,
         ).afirst()
 
         if not transaction:
@@ -105,3 +191,4 @@ async def yookassa_webhook_view(request):
 
     except Exception:
         return fast_json({"error": "bad request"}, status=400)
+    

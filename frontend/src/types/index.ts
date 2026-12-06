@@ -30,6 +30,7 @@ export interface Tariff {
   cost: number;
   reward: number;
   photo: string | null;
+  currency?: "RUB" | "XTR";
 }
 
 export interface Message {

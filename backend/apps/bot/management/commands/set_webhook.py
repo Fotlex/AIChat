@@ -37,7 +37,7 @@ class Command(BaseCommand):
         success = await bot.set_webhook(
             url=webhook_url,
             secret_token=secret_token,
-            allowed_updates=["message"],
+            allowed_updates=["message", "pre_checkout_query"],
             drop_pending_updates=False,
         )
 
