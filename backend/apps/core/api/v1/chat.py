@@ -128,7 +128,13 @@ async def message_send_view(request, character_id):
         return fast_json({"error": "Недостаточно кристаллов 💎"}, status=402)
 
     now = timezone.now()
-    char = await Character.objects.aget(id=character_id)
+    char = await Character.objects.filter(id=character_id).afirst()
+    if not char:
+        return fast_json({"error": "Персонаж не найден"}, status=404)
+
+    if not char.is_public and char.author_id != request.user_id:
+        return fast_json({"error": "Доступ запрещен"}, status=403)
+    
     conv = await Conversation.objects.filter(
         user_id=request.user_id, character_id=character_id
     ).afirst()

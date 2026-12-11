@@ -1,3 +1,5 @@
+export type ModerationStatus = "private" | "pending" | "approved" | "rejected";
+
 export interface Character {
   id: number;
   name: string;
@@ -13,6 +15,8 @@ export interface Character {
   chat_id: string | null;
   created_at?: string;
   is_public?: boolean;
+  moderation_status?: ModerationStatus;
+  moderation_comment?: string;
 }
 
 export interface ActiveDiscount {

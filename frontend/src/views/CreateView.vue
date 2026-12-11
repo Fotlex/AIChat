@@ -3,9 +3,13 @@ import { ref } from "vue";
 import { useRouter } from "vue-router";
 import { createCharacterApi } from "@/api/charactersApi";
 import { useUserStore } from "@/store/user";
+import { useCharactersStore } from "@/store/characters";
+import { useToast } from "@/composables/useToast";
 
 const router = useRouter();
 const userStore = useUserStore();
+const charStore = useCharactersStore();
+const { showToast } = useToast();
 
 const formData = ref({
   name: "",
@@ -13,6 +17,7 @@ const formData = ref({
   system_prompt: "",
   greeting_message: "",
   avatar: "" as string | null,
+  is_public: false,
 });
 const isLoading = ref(false);
 const errorMsg = ref("");
@@ -29,7 +34,7 @@ const onFileChange = (e: Event) => {
 };
 
 const submit = async () => {
-  if (!formData.value.name || !formData.value.system_prompt) {
+  if (!formData.value.name.trim() || !formData.value.system_prompt.trim()) {
     errorMsg.value = "Имя и системный промпт обязательны";
     return;
   }
@@ -43,7 +48,16 @@ const submit = async () => {
       userStore.currentUser.balance = res.new_balance;
     }
     userStore.isSettingsLoaded = false;
-    router.push("/settings");
+    charStore.invalidateTab("my");
+
+    showToast(
+      formData.value.is_public
+        ? "Персонаж отправлен на модерацию! Пока он доступен только вам."
+        : "Приватный персонаж создан!",
+      "success",
+    );
+
+    router.replace({ name: "character-detail", params: { id: res.id } });
   } catch (e: any) {
     errorMsg.value = e.response?.data?.error || "Ошибка создания";
   } finally {
@@ -92,6 +106,23 @@ const submit = async () => {
         placeholder="Давно не виделись..."
       ></textarea>
     </div>
+
+    <label class="visibility-card">
+      <div class="visibility-info">
+        <span class="visibility-title">Сделать персонажа публичным</span>
+        <span class="visibility-hint">
+          {{
+            formData.is_public
+              ? "Персонаж отправится на модерацию. Пока его не примут, он виден только вам."
+              : "Персонаж останется приватным и будет доступен только вам."
+          }}
+        </span>
+      </div>
+      <span class="checkbox-wrapper">
+        <input v-model="formData.is_public" type="checkbox" class="checkbox-input" />
+        <span class="checkbox-slider"></span>
+      </span>
+    </label>
 
     <p v-if="errorMsg" class="error-text">{{ errorMsg }}</p>
 
@@ -151,6 +182,68 @@ const submit = async () => {
   font-size: 15px;
   outline: none;
   resize: none;
+}
+.visibility-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+}
+.visibility-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.visibility-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #fff;
+}
+.visibility-hint {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #a1a1aa;
+}
+.checkbox-wrapper {
+  position: relative;
+  width: 48px;
+  height: 28px;
+  flex-shrink: 0;
+}
+.checkbox-input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+.checkbox-slider {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  transition: background-color 0.2s ease;
+}
+.checkbox-slider::before {
+  content: "";
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  left: 3px;
+  top: 3px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.2s ease;
+}
+.checkbox-input:checked + .checkbox-slider {
+  background: #7b61ff;
+}
+.checkbox-input:checked + .checkbox-slider::before {
+  transform: translateX(20px);
 }
 .btn-submit {
   background: linear-gradient(135deg, #7b61ff, #6366f1);

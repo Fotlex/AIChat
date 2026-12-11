@@ -3,7 +3,7 @@ import { getCharacters, toggleFavoriteApi } from "@/api";
 import type { Character } from "@/types";
 import { shallowRef, computed, ref, triggerRef } from "vue";
 
-export type TabFilter = "all" | "favorites";
+export type TabFilter = "all" | "favorites" | "my";
 export type SortOption = "recent" | "popular";
 
 interface ListState {
@@ -66,6 +66,7 @@ function findInsertionIndex(
 
 export const useCharactersStore = defineStore("characters", () => {
   const storage: Record<string, ListState> = {};
+  const characterCache = shallowRef(new Map<number, Character>());
 
   const currentList = shallowRef<ListState>({
     items: [],
@@ -77,6 +78,22 @@ export const useCharactersStore = defineStore("characters", () => {
 
   const activeTab = ref<TabFilter>("all");
   const activeSort = ref<SortOption>("popular");
+
+  function cacheCharacter(char: Character) {
+    characterCache.value.set(char.id, char);
+    triggerRef(characterCache);
+  }
+
+  function getCachedCharacter(id: number): Character | null {
+    const fromMap = characterCache.value.get(id);
+    if (fromMap) return fromMap;
+
+    for (const key in storage) {
+      const found = storage[key]?.items.find((c) => c.id === id);
+      if (found) return found;
+    }
+    return null;
+  }
 
   function syncCurrent() {
     const key = `${activeTab.value}_${activeSort.value}`;
@@ -119,21 +136,39 @@ export const useCharactersStore = defineStore("characters", () => {
     }
   }
 
-  async function toggleLike(characterId: number) {
-    let targetChar: Character | null = null;
-    for (const key in storage) {
-      const found = storage[key]?.items.find((c) => c.id === characterId);
-      if (found) {
-        targetChar = found;
-        break;
+  function invalidateTab(tab: TabFilter) {
+    for (const sort of ["popular", "recent"] as SortOption[]) {
+      const key = `${tab}_${sort}`;
+      if (storage[key]) {
+        storage[key] = {
+          items: [],
+          ids: new Set(),
+          nextCursor: null,
+          isLoading: false,
+          isLoaded: false,
+        };
       }
     }
+    syncCurrent();
+  }
 
+  async function toggleLike(characterId: number) {
+    const targetChar = getCachedCharacter(characterId);
     if (!targetChar) return;
 
     const willBeFavorite = !targetChar.is_favorite;
-
     const backupStates = JSON.parse(JSON.stringify(storage));
+    const prevCached = { ...targetChar };
+
+    const cached = characterCache.value.get(characterId);
+    if (cached) {
+      cached.is_favorite = willBeFavorite;
+      cached.likes_count = Math.max(
+        0,
+        cached.likes_count + (willBeFavorite ? 1 : -1),
+      );
+      triggerRef(characterCache);
+    }
 
     for (const key in storage) {
       const state = storage[key];
@@ -142,7 +177,10 @@ export const useCharactersStore = defineStore("characters", () => {
       const char = state.items.find((c) => c.id === characterId);
       if (char) {
         char.is_favorite = willBeFavorite;
-        char.likes_count += willBeFavorite ? 1 : -1;
+        char.likes_count = Math.max(
+          0,
+          char.likes_count + (willBeFavorite ? 1 : -1),
+        );
       }
     }
 
@@ -150,7 +188,6 @@ export const useCharactersStore = defineStore("characters", () => {
       const clonedChar: Character = {
         ...targetChar,
         is_favorite: true,
-        likes_count: targetChar.likes_count + (targetChar.is_favorite ? 0 : 1),
       };
 
       for (const sort of ["popular", "recent"] as SortOption[]) {
@@ -188,7 +225,9 @@ export const useCharactersStore = defineStore("characters", () => {
 
     try {
       await toggleFavoriteApi(characterId);
-    } catch (e) {
+    } catch {
+      characterCache.value.set(characterId, prevCached);
+      triggerRef(characterCache);
       for (const key in storage) {
         if (storage[key] && backupStates[key]) {
           storage[key].items = backupStates[key].items;
@@ -215,6 +254,7 @@ export const useCharactersStore = defineStore("characters", () => {
       });
 
       for (const char of response.items) {
+        characterCache.value.set(char.id, char);
         if (!list.ids.has(char.id)) {
           list.ids.add(char.id);
           list.items.push(char);
@@ -223,6 +263,7 @@ export const useCharactersStore = defineStore("characters", () => {
 
       list.nextCursor = response.next_cursor;
       list.isLoaded = true;
+      triggerRef(characterCache);
     } finally {
       list.isLoading = false;
       triggerRef(currentList);
@@ -240,6 +281,9 @@ export const useCharactersStore = defineStore("characters", () => {
     setSort,
     fetchCharacters,
     checkAndLoad,
+    invalidateTab,
+    cacheCharacter,
+    getCachedCharacter,
     toggleLike,
   };
 });

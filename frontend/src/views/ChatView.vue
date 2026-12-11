@@ -21,7 +21,7 @@ const messageInput = ref("");
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
 
 const character = computed(
-  () => charStore.currentList.items.find((c) => c.id === characterId) || null,
+  () => charStore.getCachedCharacter(characterId) || null,
 );
 
 const chatState = computed(() => chatsStore.activeChatState);
@@ -55,12 +55,12 @@ const scrollToBottom = (behavior: ScrollBehavior = "auto") => {
 };
 
 onMounted(async () => {
-  let found = charStore.currentList.items.find((c) => c.id === characterId);
+  const found = charStore.getCachedCharacter(characterId);
   if (!found) {
     try {
       const fetched = await getCharacterById(characterId);
-      charStore.currentList.items.push(fetched);
-    } catch (e) {
+      charStore.cacheCharacter(fetched);
+    } catch {
       router.back();
       return;
     }

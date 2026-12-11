@@ -141,6 +141,18 @@ const saveName = async () => {
           >
             <div class="icon-img-box">
               <img :src="c.photo || '/default-avatar.png'" alt="" />
+              <span
+                v-if="isMyProfile && c.moderation_status && c.moderation_status !== 'approved'"
+                class="mini-status-badge"
+              >
+                {{
+                  c.moderation_status === "pending"
+                    ? "⏳"
+                    : c.moderation_status === "rejected"
+                      ? "❌"
+                      : "🔒"
+                }}
+              </span>
             </div>
             <span class="tiny-name">{{ c.name }}</span>
           </div>
@@ -297,11 +309,22 @@ const saveName = async () => {
   cursor: pointer;
 }
 .icon-img-box {
+  position: relative;
   width: 100%;
   aspect-ratio: 1;
   border-radius: 16px;
   background: #1c1c1e;
   overflow: hidden;
+}
+.mini-status-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  background: rgba(0, 0, 0, 0.65);
+  border-radius: 8px;
+  padding: 2px 5px;
+  font-size: 11px;
+  line-height: 1.2;
 }
 .icon-img-box img {
   width: 100%;

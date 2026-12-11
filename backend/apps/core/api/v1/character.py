@@ -1,4 +1,5 @@
 import base64
+import binascii
 import logging
 import uuid
 
@@ -8,6 +9,7 @@ from config.utils import fast_json
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q
+from django.db.models.functions import Greatest
 
 from apps.core.decorators import jwt_auth
 from apps.core.models import Character, Conversation, User
@@ -17,6 +19,9 @@ SORT_CONFIG = {
     "recent": ("created_at", "id"),
     "popular": ("interaction_count", "id"),
 }
+
+ALLOWED_IMAGE_EXTENSIONS = {"png", "jpeg", "jpg", "webp"}
+MAX_AVATAR_BYTES = 5 * 1024 * 1024
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +34,16 @@ async def character_list_view(request):
     limit = 30
 
     sort_fields = SORT_CONFIG.get(sort_key, SORT_CONFIG["popular"])
-    qs = Character.objects.filter(is_public=True)
 
     if tab == "favorites":
-        qs = qs.filter(favoritecharacter__user_id=request.user_id)
+        qs = Character.objects.filter(
+            Q(is_public=True) | Q(author_id=request.user_id),
+            favoritecharacter__user_id=request.user_id,
+        )
+    elif tab == "my":
+        qs = Character.objects.filter(author_id=request.user_id)
+    else:
+        qs = Character.objects.filter(is_public=True)
 
     if cursor_raw:
         try:
@@ -62,6 +73,8 @@ async def character_list_view(request):
             "user_story",
             "greeting_message",
             "author_id",
+            "is_public",
+            "moderation_status",
             "created_at",
             author_name=F("author__username"),
             likes_count=F("interaction_count"),
@@ -104,28 +117,69 @@ async def character_list_view(request):
 
 @jwt_auth(methods=["POST"])
 async def toggle_favorite_view(request, character_id):
+    char = (
+        await Character.objects.filter(id=character_id)
+        .values("id", "is_public", "author_id")
+        .afirst()
+    )
+    if not char:
+        return fast_json({"error": "Не найден"}, status=404)
+
+    if not char["is_public"] and char["author_id"] != request.user_id:
+        return fast_json({"error": "Доступ запрещен"}, status=403)
+
     deleted_count, _ = await FavoriteCharacter.objects.filter(
         user_id=request.user_id, character_id=character_id
     ).adelete()
 
     if deleted_count > 0:
         await Character.objects.filter(id=character_id).aupdate(
-            interaction_count=F("interaction_count") - 1
+            interaction_count=Greatest(F("interaction_count") - 1, 0)
         )
         return fast_json({"status": "unliked"})
-    else:
-        await FavoriteCharacter.objects.acreate(
-            user_id=request.user_id, character_id=character_id
-        )
+
+    _, created = await FavoriteCharacter.objects.aget_or_create(
+        user_id=request.user_id, character_id=character_id
+    )
+    if created:
         await Character.objects.filter(id=character_id).aupdate(
             interaction_count=F("interaction_count") + 1
         )
-        return fast_json({"status": "liked"})
+    return fast_json({"status": "liked"})
 
 
 def _create_character_sync_transaction(
-    user_id, name, tagline, system_prompt, greeting_message, avatar_b64
+    user_id,
+    name,
+    tagline,
+    system_prompt,
+    greeting_message,
+    avatar_b64,
+    wants_public: bool,
 ):
+    img_data = None
+    img_ext = None
+    if avatar_b64:
+        if not isinstance(avatar_b64, str) or ";base64," not in avatar_b64:
+            raise ValueError("Некорректный формат изображения")
+        format_str, imgstr = avatar_b64.split(";base64,", 1)
+        ext = format_str.split("/")[-1].lower()
+        if ext not in ALLOWED_IMAGE_EXTENSIONS:
+            raise ValueError("Поддерживаются только PNG, JPEG и WEBP")
+        try:
+            img_data = base64.b64decode(imgstr, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("Некорректные данные изображения") from exc
+        if len(img_data) > MAX_AVATAR_BYTES:
+            raise ValueError("Размер аватара не должен превышать 5 МБ")
+        img_ext = ext
+
+    moderation_status = (
+        Character.ModerationStatus.PENDING
+        if wants_public
+        else Character.ModerationStatus.PRIVATE
+    )
+
     with transaction.atomic():
         user = User.objects.select_for_update().get(id=user_id)
 
@@ -134,7 +188,7 @@ def _create_character_sync_transaction(
             raise ValueError("Недостаточно кристаллов для создания (нужно 100 💎)")
 
         user.balance -= PUBLISH_COST
-        user.save()
+        user.save(update_fields=["balance", "updated_at"])
 
         char = Character(
             name=name[:128],
@@ -142,21 +196,19 @@ def _create_character_sync_transaction(
             system_prompt=system_prompt,
             greeting_message=greeting_message,
             author_id=user_id,
-            is_public=True,
+            is_public=False,
+            moderation_status=moderation_status,
         )
 
-        if avatar_b64 and ";base64," in avatar_b64:
-            format_str, imgstr = avatar_b64.split(";base64,")
-            ext = format_str.split("/")[-1]
-            img_data = base64.b64decode(imgstr)
+        if img_data and img_ext:
             char.avatar.save(
-                f"avatar_{uuid.uuid4().hex[:8]}.{ext}",
+                f"avatar_{uuid.uuid4().hex[:8]}.{img_ext}",
                 ContentFile(img_data),
                 save=False,
             )
 
         char.save()
-        return char.id, user.balance
+        return char.id, user.balance, char.moderation_status
 
 
 create_character_in_db = sync_to_async(_create_character_sync_transaction)
@@ -171,6 +223,7 @@ async def create_character_view(request):
         system_prompt = data.get("system_prompt", "").strip()
         greeting_message = data.get("greeting_message", "").strip()
         avatar_b64 = data.get("avatar")
+        wants_public = bool(data.get("is_public", False))
 
         if not name or not system_prompt:
             return fast_json(
@@ -178,19 +231,27 @@ async def create_character_view(request):
             )
 
         try:
-            char_id, new_balance = await create_character_in_db(
+            char_id, new_balance, moderation_status = await create_character_in_db(
                 request.user_id,
                 name,
                 tagline,
                 system_prompt,
                 greeting_message,
                 avatar_b64,
+                wants_public,
             )
         except ValueError as e:
             return fast_json({"error": str(e)}, status=400)
 
         return fast_json(
-            {"status": "ok", "id": char_id, "new_balance": new_balance}, status=201
+            {
+                "status": "ok",
+                "id": char_id,
+                "new_balance": new_balance,
+                "is_public": False,
+                "moderation_status": moderation_status,
+            },
+            status=201,
         )
 
     except Exception as e:
@@ -215,6 +276,8 @@ async def character_detail_view(request, character_id):
             "author_id",
             "interaction_count",
             "is_public",
+            "moderation_status",
+            "moderation_comment",
             "created_at",
             author_name=F("author__username"),
         )
@@ -226,6 +289,9 @@ async def character_detail_view(request, character_id):
 
     if not char["is_public"] and char["author_id"] != request.user_id:
         return fast_json({"error": "Доступ запрещен"}, status=403)
+
+    if char["author_id"] != request.user_id:
+        char.pop("moderation_comment", None)
 
     if char["avatar"]:
         char["photo"] = f"/media/{char['avatar']}"

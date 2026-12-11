@@ -1,10 +1,27 @@
 import apiClient from "./apiClient";
-import type { Character, PaginatedResponse } from "@/types";
+import type { Character, ModerationStatus, PaginatedResponse } from "@/types";
 
 interface FetchParams {
-  tab?: "all" | "favorites";
+  tab?: "all" | "favorites" | "my";
   sort?: "recent" | "popular";
   cursor?: string;
+}
+
+export interface CreateCharacterPayload {
+  name: string;
+  tagline: string;
+  system_prompt: string;
+  greeting_message: string;
+  avatar: string | null;
+  is_public: boolean;
+}
+
+export interface CreateCharacterResponse {
+  status: string;
+  id: number;
+  new_balance: number;
+  is_public: boolean;
+  moderation_status: ModerationStatus;
 }
 
 export const getCharacters = async (
@@ -32,7 +49,12 @@ export const toggleFavoriteApi = async (
   return response.data;
 };
 
-export const createCharacterApi = async (data: any) => {
-  const response = await apiClient.post("/characters/create/", data);
+export const createCharacterApi = async (
+  data: CreateCharacterPayload,
+): Promise<CreateCharacterResponse> => {
+  const response = await apiClient.post<CreateCharacterResponse>(
+    "/characters/create/",
+    data,
+  );
   return response.data;
 };

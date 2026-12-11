@@ -76,9 +76,7 @@ export const useChatsStore = defineStore("chats", () => {
       await charStore.fetchCharacters();
     }
 
-    let character = charStore.currentList.items.find(
-      (c) => c.id === characterId,
-    );
+    let character = charStore.getCachedCharacter(characterId) ?? undefined;
     let chatId = character?.chat_id || null;
 
     if (!chatId) {
@@ -296,9 +294,7 @@ export const useChatsStore = defineStore("chats", () => {
       chatsList.value.unshift(chat);
     } else {
       const charStore = useCharactersStore();
-      const character = charStore.currentList.items.find(
-        (c) => c.id === characterId,
-      );
+      const character = charStore.getCachedCharacter(characterId);
       if (character) {
         character.chat_id = chatId;
         chatsList.value.unshift({

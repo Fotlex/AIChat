@@ -90,9 +90,20 @@ async def settings_info_view(request):
             "name": c["name"],
             "photo": f"/media/{c['avatar']}" if c["avatar"] else None,
             "likes": c["interaction_count"],
+            "is_public": c["is_public"],
+            "moderation_status": c["moderation_status"],
+            "moderation_comment": c["moderation_comment"],
         }
         async for c in Character.objects.filter(author_id=request.user_id)
-        .values("id", "name", "avatar", "interaction_count")
+        .values(
+            "id",
+            "name",
+            "avatar",
+            "interaction_count",
+            "is_public",
+            "moderation_status",
+            "moderation_comment",
+        )
         .order_by("-created_at")
     ]
 

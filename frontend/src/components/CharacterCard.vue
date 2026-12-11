@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import type { Character } from "@/types";
 
 const props = defineProps<{
@@ -12,6 +12,14 @@ const emit = defineEmits<{
 }>();
 
 const isAnimating = ref(false);
+
+const statusBadge = computed(() => {
+  const status = props.character?.moderation_status;
+  if (!status || status === "approved") return null;
+  if (status === "pending") return { text: "⏳ Модерация", cls: "pending" };
+  if (status === "rejected") return { text: "❌ Отклонён", cls: "rejected" };
+  return { text: "🔒 Приватный", cls: "private" };
+});
 
 function formatLikes(count: number): string {
   if (count >= 1000) return (count / 1000).toFixed(1) + "K";
@@ -43,6 +51,10 @@ function handleLikeClick(e: Event) {
     />
 
     <div class="card-overlay">
+      <div v-if="statusBadge" :class="['status-badge', statusBadge.cls]">
+        {{ statusBadge.text }}
+      </div>
+
       <button
         class="likes-badge"
         :class="{ 'is-liked': character.is_favorite, animating: isAnimating }"
@@ -62,6 +74,7 @@ function handleLikeClick(e: Event) {
 
   <div v-else class="card-placeholder"></div>
 </template>
+
 
 <style scoped>
 .card {
@@ -161,5 +174,27 @@ function handleLikeClick(e: Event) {
   width: 100%;
   pointer-events: none;
   visibility: hidden;
+}
+
+.status-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.status-badge.pending {
+  background: rgba(217, 119, 6, 0.78);
+}
+.status-badge.rejected {
+  background: rgba(220, 38, 38, 0.78);
+}
+.status-badge.private {
+  background: rgba(63, 63, 70, 0.78);
 }
 </style>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { computed, ref, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useCharactersStore } from "@/store/characters";
 import { useUserStore } from "@/store/user";
@@ -14,18 +14,60 @@ const charId = Number(route.params.id);
 
 const character = ref<Character | null>(null);
 
+const isAuthor = computed(
+  () =>
+    Boolean(character.value) &&
+    character.value?.author_id === userStore.currentUser?.id,
+);
+
+const moderationBanner = computed(() => {
+  if (!isAuthor.value || !character.value?.moderation_status) return null;
+  switch (character.value.moderation_status) {
+    case "pending":
+      return {
+        text: "⏳ Персонаж на модерации. Пока он виден только вам.",
+        cls: "pending",
+      };
+    case "private":
+      return {
+        text: "🔒 Приватный персонаж. Виден только вам.",
+        cls: "private",
+      };
+    case "rejected":
+      return {
+        text: character.value.moderation_comment
+          ? `❌ Публикация отклонена: ${character.value.moderation_comment}`
+          : "❌ Публикация отклонена модератором. Персонаж доступен только вам.",
+        cls: "rejected",
+      };
+    default:
+      return null;
+  }
+});
+
 onMounted(async () => {
   if (!userStore.currentUser) await userStore.fetchUser();
 
-  let found = charStore.currentList.items.find((c) => c.id === charId);
+  const found = charStore.getCachedCharacter(charId);
   if (found) {
     character.value = found;
+    if (
+      found.author_id === userStore.currentUser?.id &&
+      found.moderation_status === "pending"
+    ) {
+      getCharacterById(charId)
+        .then((fresh) => {
+          character.value = fresh;
+          charStore.cacheCharacter(fresh);
+        })
+        .catch(() => {});
+    }
   } else {
     try {
       const fetched = await getCharacterById(charId);
       character.value = fetched;
-      charStore.currentList.items.push(fetched);
-    } catch (e) {
+      charStore.cacheCharacter(fetched);
+    } catch {
       router.back();
     }
   }
@@ -56,6 +98,9 @@ const openAuthor = () => {
       <div class="main-info">
         <h1 class="character-name">{{ character.name }}</h1>
         <div class="divider-line"></div>
+        <div v-if="moderationBanner" :class="['moderation-banner', moderationBanner.cls]">
+          {{ moderationBanner.text }}
+        </div>
         <div class="description-scroll">
           <p class="tagline">
             {{
@@ -258,5 +303,29 @@ const openAuthor = () => {
 
 .btn-secondary:active {
   background: rgba(255, 255, 255, 0.1);
+}
+
+.moderation-banner {
+  margin: 0 auto 16px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  max-width: 100%;
+}
+.moderation-banner.pending {
+  background: rgba(217, 119, 6, 0.18);
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  color: #fcd34d;
+}
+.moderation-banner.private {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #d4d4d8;
+}
+.moderation-banner.rejected {
+  background: rgba(220, 38, 38, 0.18);
+  border: 1px solid rgba(220, 38, 38, 0.45);
+  color: #fca5a5;
 }
 </style>

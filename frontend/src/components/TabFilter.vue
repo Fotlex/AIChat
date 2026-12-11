@@ -5,9 +5,10 @@ import { useCharactersStore } from "@/store/characters";
 const store = useCharactersStore();
 
 const gliderStyle = computed(() => {
+  const index =
+    store.activeTab === "all" ? 0 : store.activeTab === "favorites" ? 1 : 2;
   return {
-    transform:
-      store.activeTab === "all" ? "translateX(0%)" : "translateX(100%)",
+    transform: `translateX(${index * 100}%)`,
   };
 });
 </script>
@@ -27,6 +28,12 @@ const gliderStyle = computed(() => {
         @click="store.setTab('favorites')"
       >
         Избранные
+      </button>
+      <button
+        :class="{ active: store.activeTab === 'my' }"
+        @click="store.setTab('my')"
+      >
+        Мои
       </button>
     </div>
   </div>
@@ -65,7 +72,7 @@ const gliderStyle = computed(() => {
   top: 4px;
   left: 4px;
   height: calc(100% - 8px);
-  width: calc((100% - 8px) / 2);
+  width: calc((100% - 8px) / 3);
   background-color: #007aff;
   border-radius: 9px;
   transition: transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
