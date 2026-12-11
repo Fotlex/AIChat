@@ -15,14 +15,21 @@ export const useUserStore = defineStore("user", () => {
   const isSettingsLoaded = ref(false);
 
   const balance = computed(() => currentUser.value?.balance ?? 0);
-  const canClaimBonus = computed(() => currentUser.value?.can_claim_daily_bonus ?? false);
+  const canClaimBonus = computed(
+    () => currentUser.value?.can_claim_daily_bonus ?? false,
+  );
 
   async function fetchUser() {
     isLoading.value = true;
     try {
       const userData = await getUser();
       const llm_id = currentUser.value?.preferred_llm_id;
-      currentUser.value = { ...userData, preferred_llm_id: llm_id };
+      const active_discount = currentUser.value?.active_discount;
+      currentUser.value = {
+        ...userData,
+        preferred_llm_id: llm_id,
+        active_discount,
+      };
     } catch (e) {
     } finally {
       isLoading.value = false;
@@ -46,17 +53,22 @@ export const useUserStore = defineStore("user", () => {
     }
   }
 
+  function applySettingsData(data: any) {
+    llms.value = data.llms;
+    myCharacters.value = data.my_characters;
+    if (currentUser.value) {
+      currentUser.value.preferred_llm_id = data.user.preferred_llm_id;
+      currentUser.value.username = data.user.username;
+      currentUser.value.referrals_count = data.user.referrals_count;
+      currentUser.value.active_discount = data.user.active_discount ?? null;
+    }
+  }
+
   async function loadSettingsInfo(force = false) {
     if (isSettingsLoaded.value && !force) {
       getSettingsInfo()
         .then((data) => {
-          llms.value = data.llms;
-          myCharacters.value = data.my_characters;
-          if (currentUser.value) {
-            currentUser.value.preferred_llm_id = data.user.preferred_llm_id;
-            currentUser.value.username = data.user.username;
-            currentUser.value.referrals_count = data.user.referrals_count;
-          }
+          applySettingsData(data);
         })
         .catch(() => {});
       return;
@@ -64,13 +76,7 @@ export const useUserStore = defineStore("user", () => {
 
     try {
       const data = await getSettingsInfo();
-      llms.value = data.llms;
-      myCharacters.value = data.my_characters;
-      if (currentUser.value) {
-        currentUser.value.preferred_llm_id = data.user.preferred_llm_id;
-        currentUser.value.username = data.user.username;
-        currentUser.value.referrals_count = data.user.referrals_count;
-      }
+      applySettingsData(data);
       isSettingsLoaded.value = true;
     } catch (e) {}
   }

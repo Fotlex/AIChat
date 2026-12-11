@@ -1,12 +1,12 @@
 import apiClient from "./apiClient";
-import type { Tariff } from "@/types";
+import type { TariffsResponse } from "@/types";
 
 export type TariffProvider = "yookassa" | "telegram_stars";
 
 export const getTariffs = async (
   provider: TariffProvider = "yookassa",
-): Promise<Tariff[]> => {
-  const response = await apiClient.get<Tariff[]>("/tariffs/", {
+): Promise<TariffsResponse> => {
+  const response = await apiClient.get<TariffsResponse>("/tariffs/", {
     params: { provider },
   });
   return response.data;

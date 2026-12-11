@@ -1,11 +1,12 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import type { Tariff } from "@/types";
+import type { ActiveDiscount, Tariff } from "@/types";
 import { getTariffs, type TariffProvider } from "@/api";
 import { useTelegram } from "@/composables/useTelegram";
 
 export const useTariffStore = defineStore("tariffs", () => {
   const tariffs = ref<Tariff[]>([]);
+  const activeDiscount = ref<ActiveDiscount | null>(null);
   const isLoading = ref<boolean>(false);
   const loadedProvider = ref<TariffProvider | null>(null);
 
@@ -22,7 +23,8 @@ export const useTariffStore = defineStore("tariffs", () => {
     ) {
       getTariffs(provider)
         .then((data) => {
-          tariffs.value = data;
+          tariffs.value = data.items;
+          activeDiscount.value = data.active_discount;
         })
         .catch(() => {});
       return;
@@ -30,7 +32,9 @@ export const useTariffStore = defineStore("tariffs", () => {
 
     isLoading.value = true;
     try {
-      tariffs.value = await getTariffs(provider);
+      const data = await getTariffs(provider);
+      tariffs.value = data.items;
+      activeDiscount.value = data.active_discount;
       loadedProvider.value = provider;
     } catch (e: any) {
       console.error("Ошибка загрузки тарифов", e);
@@ -39,5 +43,5 @@ export const useTariffStore = defineStore("tariffs", () => {
     }
   }
 
-  return { tariffs, isLoading, loadTariffs };
+  return { tariffs, activeDiscount, isLoading, loadTariffs };
 });

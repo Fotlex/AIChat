@@ -16,7 +16,16 @@ class StarsTariffAdmin(admin.ModelAdmin):
 
 
 class TransactionAdmin(admin.ModelAdmin):
-    list_display = ("id", "user", "provider", "amount", "reward", "status", "created_at")
+    list_display = (
+        "id",
+        "user",
+        "provider",
+        "amount",
+        "discount_percent",
+        "reward",
+        "status",
+        "created_at",
+    )
     list_filter = ("provider", "status", "created_at")
     search_fields = ("user__username", "id", "provider_payment_id")
     readonly_fields = (
@@ -25,6 +34,9 @@ class TransactionAdmin(admin.ModelAdmin):
         "provider",
         "tariff",
         "stars_tariff",
+        "promocode_usage",
+        "original_amount",
+        "discount_percent",
         "amount",
         "reward",
         "status",
@@ -35,3 +47,4 @@ class TransactionAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+    

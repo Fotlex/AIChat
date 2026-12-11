@@ -1,5 +1,5 @@
 import logging
-import uuid
+from decimal import Decimal
 
 import orjson
 from config.utils import R400, fast_json
@@ -8,9 +8,12 @@ from django.views.decorators.csrf import csrf_exempt
 from apps.core.decorators import jwt_auth
 from apps.core.models import StarsTariff, Tariff, Transaction
 from apps.core.services.payment import (
+    calculate_discounted_rub,
+    calculate_discounted_stars,
     complete_yookassa_transaction,
     create_telegram_stars_invoice,
     create_yookassa_payment,
+    get_active_discount_usage,
     get_yookassa_payment,
 )
 
@@ -21,36 +24,66 @@ logger = logging.getLogger(__name__)
 async def tariff_list_view(request):
     provider = request.GET.get("provider", Transaction.ProviderChoices.YOOKASSA)
 
-    if provider == Transaction.ProviderChoices.TELEGRAM_STARS:
-        tariffs = [
-            {
-                "id": t["id"],
-                "name": t["name"],
-                "cost": t["cost"],
-                "reward": t["reward"],
-                "photo": f"/media/{t['photo']}" if t["photo"] else None,
-                "currency": "XTR",
-            }
-            async for t in StarsTariff.objects.filter(is_active=True)
-            .order_by("sort_order", "cost")
-            .values()
-        ]
-    else:
-        tariffs = [
-            {
-                "id": t["id"],
-                "name": t["name"],
-                "cost": float(t["cost"]),
-                "reward": t["reward"],
-                "photo": f"/media/{t['photo']}" if t["photo"] else None,
-                "currency": "RUB",
-            }
-            async for t in Tariff.objects.filter(is_active=True)
-            .order_by("sort_order", "cost")
-            .values()
-        ]
+    active_usage = await get_active_discount_usage(request.user_id)
+    discount_percent = active_usage.promocode.discount_percent if active_usage else 0
+    active_discount = (
+        {
+            "code": active_usage.promocode.code,
+            "discount_percent": discount_percent,
+        }
+        if active_usage
+        else None
+    )
 
-    return fast_json(tariffs)
+    if provider == Transaction.ProviderChoices.TELEGRAM_STARS:
+        tariffs = []
+        async for t in (
+            StarsTariff.objects.filter(is_active=True)
+            .order_by("sort_order", "cost")
+            .values()
+        ):
+            original_cost = int(t["cost"])
+            final_cost = calculate_discounted_stars(original_cost, discount_percent)
+            tariffs.append(
+                {
+                    "id": t["id"],
+                    "name": t["name"],
+                    "cost": final_cost,
+                    "original_cost": original_cost,
+                    "discount_percent": discount_percent if final_cost < original_cost else 0,
+                    "reward": t["reward"],
+                    "photo": f"/media/{t['photo']}" if t["photo"] else None,
+                    "currency": "XTR",
+                }
+            )
+    else:
+        tariffs = []
+        async for t in (
+            Tariff.objects.filter(is_active=True)
+            .order_by("sort_order", "cost")
+            .values()
+        ):
+            original_cost = t["cost"]
+            final_cost = calculate_discounted_rub(original_cost, discount_percent)
+            tariffs.append(
+                {
+                    "id": t["id"],
+                    "name": t["name"],
+                    "cost": float(final_cost),
+                    "original_cost": float(original_cost),
+                    "discount_percent": discount_percent if final_cost < original_cost else 0,
+                    "reward": t["reward"],
+                    "photo": f"/media/{t['photo']}" if t["photo"] else None,
+                    "currency": "RUB",
+                }
+            )
+
+    return fast_json(
+        {
+            "items": tariffs,
+            "active_discount": active_discount,
+        }
+    )
 
 
 @jwt_auth(methods=["POST"])
@@ -65,19 +98,30 @@ async def create_payment_view(request):
     if not tariff:
         return fast_json({"error": "Tariff not found"}, status=404)
 
+    active_usage = await get_active_discount_usage(request.user_id)
+    discount_percent = active_usage.promocode.discount_percent if active_usage else 0
+    final_amount = calculate_discounted_rub(tariff.cost, discount_percent)
+    applied_discount = discount_percent if final_amount < tariff.cost else 0
+
     transaction = await Transaction.objects.acreate(
         user_id=request.user_id,
         tariff_id=tariff.id,
+        promocode_usage=active_usage if applied_discount else None,
         provider=Transaction.ProviderChoices.YOOKASSA,
-        amount=tariff.cost,
+        original_amount=tariff.cost,
+        discount_percent=applied_discount,
+        amount=final_amount,
         reward=tariff.reward,
         status=Transaction.StatusChoices.PENDING,
     )
 
-    description = f"Оплата тарифа «{tariff.name}» (ID: {request.user_id})"
+    discount_note = f" со скидкой {applied_discount}%" if applied_discount else ""
+    description = (
+        f"Оплата тарифа «{tariff.name}»{discount_note} (ID: {request.user_id})"
+    )
     try:
         yk_payment = await create_yookassa_payment(
-            float(tariff.cost), transaction.id, description
+            final_amount, transaction.id, description
         )
     except Exception as e:
         logger.error("Failed to create YooKassa payment: %s", str(e), exc_info=True)
@@ -110,22 +154,33 @@ async def create_stars_payment_view(request):
     if not tariff:
         return fast_json({"error": "Tariff not found"}, status=404)
 
+    active_usage = await get_active_discount_usage(request.user_id)
+    discount_percent = active_usage.promocode.discount_percent if active_usage else 0
+    final_stars = calculate_discounted_stars(tariff.cost, discount_percent)
+    applied_discount = discount_percent if final_stars < tariff.cost else 0
+
     transaction = await Transaction.objects.acreate(
         user_id=request.user_id,
         stars_tariff_id=tariff.id,
+        promocode_usage=active_usage if applied_discount else None,
         provider=Transaction.ProviderChoices.TELEGRAM_STARS,
-        amount=tariff.cost,
+        original_amount=Decimal(tariff.cost),
+        discount_percent=applied_discount,
+        amount=Decimal(final_stars),
         reward=tariff.reward,
         status=Transaction.StatusChoices.PENDING,
     )
 
-    description = f"Начисление {tariff.reward} монет по тарифу «{tariff.name}»"
+    discount_note = f" (скидка {applied_discount}%)" if applied_discount else ""
+    description = (
+        f"Начисление {tariff.reward} монет по тарифу «{tariff.name}»{discount_note}"
+    )
     try:
         invoice_url = await create_telegram_stars_invoice(
             title=tariff.name,
             description=description,
             payload=str(transaction.id),
-            stars_amount=tariff.cost,
+            stars_amount=final_stars,
         )
     except Exception as e:
         logger.error("Failed to create Telegram Stars invoice: %s", str(e), exc_info=True)
@@ -152,7 +207,6 @@ async def payment_status_view(request, transaction_id):
     if not tx:
         return fast_json({"error": "Transaction not found"}, status=404)
 
-    # Если вебхук ещё не дошёл (или локальная разработка), безопасно сверяем статус с API ЮKassa
     if (
         tx["status"] == Transaction.StatusChoices.PENDING
         and tx["provider"] == Transaction.ProviderChoices.YOOKASSA
@@ -190,15 +244,22 @@ async def yookassa_webhook_view(request):
         yk_payment_id = event_json.get("object", {}).get("id")
         event_type = event_json.get("event")
 
-        if not yk_payment_id or event_type not in ("payment.succeeded", "payment.canceled"):
+        if not yk_payment_id or event_type not in (
+            "payment.succeeded",
+            "payment.canceled",
+        ):
             return R400
 
         actual_payment = await get_yookassa_payment(yk_payment_id)
 
-        tx = await Transaction.objects.filter(
-            provider_payment_id=yk_payment_id,
-            provider=Transaction.ProviderChoices.YOOKASSA,
-        ).values("id", "status").afirst()
+        tx = (
+            await Transaction.objects.filter(
+                provider_payment_id=yk_payment_id,
+                provider=Transaction.ProviderChoices.YOOKASSA,
+            )
+            .values("id", "status")
+            .afirst()
+        )
 
         if not tx:
             return fast_json({"status": "not found"}, status=200)
@@ -207,8 +268,9 @@ async def yookassa_webhook_view(request):
             return fast_json({"status": "already processed"}, status=200)
 
         if (
-            (actual_payment.status == "succeeded" and event_type == "payment.succeeded")
-            or (actual_payment.status == "canceled" and event_type == "payment.canceled")
+            actual_payment.status == "succeeded" and event_type == "payment.succeeded"
+        ) or (
+            actual_payment.status == "canceled" and event_type == "payment.canceled"
         ):
             await complete_yookassa_transaction(
                 tx["id"],

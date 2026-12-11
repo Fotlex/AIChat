@@ -1,23 +1,63 @@
 import uuid
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from aiogram.types import LabeledPrice
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db import transaction as db_transaction
-from django.db.models import F
+from django.db.models import F, Q
+from django.utils import timezone
 from yookassa import Configuration, Payment
 
 from apps.bot.engine import bot
-from apps.core.models import Transaction, User
+from apps.core.models import PromocodeUsage, Transaction, User
 
 Configuration.account_id = settings.YOOKASSA_SHOP_ID
 Configuration.secret_key = settings.YOOKASSA_SECRET_KEY
 
 
+def calculate_discounted_rub(cost: Decimal, discount_percent: int) -> Decimal:
+    if discount_percent <= 0:
+        return cost
+    discounted = (
+        cost * Decimal(100 - discount_percent) / Decimal(100)
+    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return min(cost, max(Decimal("1.00"), discounted))
+
+
+def calculate_discounted_stars(cost: int, discount_percent: int) -> int:
+    if discount_percent <= 0:
+        return cost
+    discounted = int(
+        (Decimal(cost) * Decimal(100 - discount_percent) / Decimal(100)).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        )
+    )
+    return min(cost, max(1, discounted))
+
+
+async def get_active_discount_usage(user_id: int) -> PromocodeUsage | None:
+    now = timezone.now()
+    return (
+        await PromocodeUsage.objects.select_related("promocode")
+        .filter(
+            user_id=user_id,
+            is_discount_used=False,
+            promocode__discount_percent__gt=0,
+            promocode__is_active=True,
+        )
+        .filter(
+            Q(promocode__expires_at__isnull=True)
+            | Q(promocode__expires_at__gt=now)
+        )
+        .order_by("-promocode__discount_percent", "created_at")
+        .afirst()
+    )
+
+
 @sync_to_async
 def create_yookassa_payment(
-    amount: float,
+    amount: float | Decimal,
     transaction_id: uuid.UUID | str,
     description: str,
     return_url: str | None = None,
@@ -27,7 +67,7 @@ def create_yookassa_payment(
     )
     payment = Payment.create(
         {
-            "amount": {"value": f"{amount:.2f}", "currency": "RUB"},
+            "amount": {"value": f"{Decimal(str(amount)):.2f}", "currency": "RUB"},
             "confirmation": {"type": "redirect", "return_url": target_return_url},
             "capture": True,
             "description": description,
@@ -66,7 +106,10 @@ def _complete_yookassa_transaction_sync(
             return tx.status
 
         if yk_status == "succeeded":
-            if yk_metadata and yk_metadata.get("transaction_id") not in (None, str(tx.id)):
+            if yk_metadata and yk_metadata.get("transaction_id") not in (
+                None,
+                str(tx.id),
+            ):
                 return "mismatch"
 
             if yk_currency != "RUB" or yk_amount_value is None:
@@ -80,6 +123,12 @@ def _complete_yookassa_transaction_sync(
             )
             tx.status = Transaction.StatusChoices.SUCCESS
             tx.save(update_fields=["status", "updated_at"])
+
+            if tx.promocode_usage_id:
+                PromocodeUsage.objects.filter(
+                    id=tx.promocode_usage_id, is_discount_used=False
+                ).update(is_discount_used=True, used_at=timezone.now())
+
             return Transaction.StatusChoices.SUCCESS
 
         if yk_status == "canceled":
@@ -109,3 +158,4 @@ async def create_telegram_stars_invoice(
         currency="XTR",
         prices=[LabeledPrice(label=safe_title, amount=stars_amount)],
     )
+    

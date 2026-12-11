@@ -26,12 +26,26 @@ class Transaction(UUIDMixin, TimeStampedMixin):
         blank=True,
         verbose_name="Тариф Stars",
     )
+    promocode_usage = models.ForeignKey(
+        "PromocodeUsage",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="transactions",
+        verbose_name="Использованный промокод",
+    )
 
     provider = models.CharField(
         "Провайдер",
         max_length=32,
         choices=ProviderChoices.choices,
         default=ProviderChoices.YOOKASSA,
+    )
+    original_amount = models.DecimalField(
+        "Сумма без скидки", max_digits=10, decimal_places=2, null=True, blank=True
+    )
+    discount_percent = models.PositiveSmallIntegerField(
+        "Примененная скидка (%)", default=0
     )
     amount = models.DecimalField("Сумма к оплате", max_digits=10, decimal_places=2)
     reward = models.PositiveIntegerField("Монет к начислению")

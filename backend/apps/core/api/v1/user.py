@@ -1,5 +1,7 @@
 import orjson
+from asgiref.sync import sync_to_async
 from config.utils import R204, R400, R404, fast_json
+from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
@@ -12,6 +14,7 @@ from apps.core.models import (
     Referral,
     User,
 )
+from apps.core.services.payment import get_active_discount_usage
 
 DAILY_BONUS_REWARD = 100
 
@@ -63,11 +66,23 @@ async def settings_info_view(request):
         .values("username", "balance", "preferred_llm_id")
         .afirst()
     )
+    if not user_data:
+        return R404
 
     referrals_count = await Referral.objects.filter(
         referrer_id=request.user_id
     ).acount()
     user_data["referrals_count"] = referrals_count
+
+    active_usage = await get_active_discount_usage(request.user_id)
+    user_data["active_discount"] = (
+        {
+            "code": active_usage.promocode.code,
+            "discount_percent": active_usage.promocode.discount_percent,
+        }
+        if active_usage
+        else None
+    )
 
     my_characters = [
         {
@@ -152,6 +167,62 @@ async def update_llm_view(request):
     return fast_json({"status": "ok"})
 
 
+def _redeem_promocode_sync(user_id: int, code_text: str) -> tuple[dict, int]:
+    now = timezone.now()
+    with transaction.atomic():
+        User.objects.select_for_update().filter(id=user_id).first()
+
+        promo = (
+            Promocode.objects.select_for_update()
+            .filter(code__iexact=code_text, is_active=True)
+            .first()
+        )
+        if not promo:
+            return {"error": "Промокод не найден"}, 404
+
+        if promo.expires_at and promo.expires_at < now:
+            return {"error": "Срок действия истек"}, 400
+
+        if promo.current_uses >= promo.max_uses:
+            return {"error": "Промокод больше не действителен"}, 400
+
+        already_used = PromocodeUsage.objects.filter(
+            user_id=user_id, promocode_id=promo.id
+        ).exists()
+        if already_used:
+            return {"error": "Вы уже использовали этот код"}, 400
+
+        if promo.reward > 0:
+            User.objects.filter(id=user_id).update(balance=F("balance") + promo.reward)
+
+        Promocode.objects.filter(id=promo.id).update(current_uses=F("current_uses") + 1)
+
+        has_discount = promo.discount_percent > 0
+        PromocodeUsage.objects.create(
+            user_id=user_id,
+            promocode_id=promo.id,
+            is_discount_used=not has_discount,
+            used_at=None if has_discount else now,
+        )
+
+        parts = []
+        if promo.reward > 0:
+            parts.append(f"Начислено {promo.reward} монет")
+        if has_discount:
+            parts.append(f"Активирована скидка {promo.discount_percent}% в магазине")
+
+        message = "! ".join(parts) + "!" if parts else "Промокод активирован!"
+        return {
+            "message": message,
+            "reward": promo.reward,
+            "discount_percent": promo.discount_percent,
+            "code": promo.code,
+        }, 200
+
+
+redeem_promocode_in_db = sync_to_async(_redeem_promocode_sync)
+
+
 @jwt_auth(methods=["POST"])
 async def redeem_promocode_view(request):
     try:
@@ -160,32 +231,8 @@ async def redeem_promocode_view(request):
     except Exception:
         return R400
 
-    promo = await Promocode.objects.filter(
-        code__iexact=code_text, is_active=True
-    ).afirst()
+    if not code_text:
+        return fast_json({"error": "Введите промокод"}, status=400)
 
-    if not promo:
-        return fast_json({"error": "Промокод не найден"}, status=404)
-
-    if promo.expires_at and promo.expires_at < timezone.now():
-        return fast_json({"error": "Срок действия истек"}, status=400)
-
-    if promo.current_uses >= promo.max_uses:
-        return fast_json({"error": "Промокод больше не действителен"}, status=400)
-
-    already_used = await PromocodeUsage.objects.filter(
-        user_id=request.user_id, promocode_id=promo.id
-    ).aexists()
-
-    if already_used:
-        return fast_json({"error": "Вы уже использовали этот код"}, status=400)
-
-    await User.objects.filter(id=request.user_id).aupdate(
-        balance=F("balance") + promo.reward
-    )
-    await Promocode.objects.filter(id=promo.id).aupdate(
-        current_uses=F("current_uses") + 1
-    )
-    await PromocodeUsage.objects.acreate(user_id=request.user_id, promocode_id=promo.id)
-
-    return fast_json({"message": f"Начислено {promo.reward} монет!"})
+    payload, status_code = await redeem_promocode_in_db(request.user_id, code_text)
+    return fast_json(payload, status=status_code)

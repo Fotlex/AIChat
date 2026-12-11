@@ -1,5 +1,5 @@
 import apiClient from "./apiClient";
-import type { User } from "@/types";
+import type { RedeemPromocodeResponse, User } from "@/types";
 
 export const getUser = async (): Promise<User> => {
   const response = await apiClient.get<User>("/users/me/");
@@ -15,8 +15,13 @@ export const updatePreferredLLm = async (llmId: number) => {
   await apiClient.post("/users/settings/update-llm/", { llm_id: llmId });
 };
 
-export const redeemPromocode = async (code: string) => {
-  const response = await apiClient.post("/users/promocodes/redeem/", { code });
+export const redeemPromocode = async (
+  code: string,
+): Promise<RedeemPromocodeResponse> => {
+  const response = await apiClient.post<RedeemPromocodeResponse>(
+    "/users/promocodes/redeem/",
+    { code },
+  );
   return response.data;
 };
 

@@ -5,8 +5,9 @@ from aiogram import F, Router, types
 from asgiref.sync import sync_to_async
 from django.db import transaction as db_transaction
 from django.db.models import F as DBF
+from django.utils import timezone
 
-from apps.core.models import Transaction, User
+from apps.core.models import PromocodeUsage, Transaction, User
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -33,6 +34,17 @@ async def process_pre_checkout_query(pre_checkout_query: types.PreCheckoutQuery)
             ok=False, error_message="Транзакция не найдена или уже обработана."
         )
         return
+
+    if tx.promocode_usage_id:
+        usage_already_used = await PromocodeUsage.objects.filter(
+            id=tx.promocode_usage_id, is_discount_used=True
+        ).aexists()
+        if usage_already_used:
+            await pre_checkout_query.answer(
+                ok=False,
+                error_message="Скидка по этому промокоду уже была использована.",
+            )
+            return
 
     if int(tx.amount) != pre_checkout_query.total_amount:
         await pre_checkout_query.answer(
@@ -65,6 +77,12 @@ def _complete_stars_transaction_sync(
         tx.status = Transaction.StatusChoices.SUCCESS
         tx.provider_payment_id = charge_id
         tx.save(update_fields=["status", "provider_payment_id", "updated_at"])
+
+        if tx.promocode_usage_id:
+            PromocodeUsage.objects.filter(
+                id=tx.promocode_usage_id, is_discount_used=False
+            ).update(is_discount_used=True, used_at=timezone.now())
+
         return True
 
 

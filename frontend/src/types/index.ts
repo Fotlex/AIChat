@@ -15,6 +15,11 @@ export interface Character {
   is_public?: boolean;
 }
 
+export interface ActiveDiscount {
+  code: string;
+  discount_percent: number;
+}
+
 export interface User {
   id: number;
   username: string | null;
@@ -22,15 +27,30 @@ export interface User {
   preferred_llm_id?: number | null;
   referrals_count?: number;
   can_claim_daily_bonus?: boolean;
+  active_discount?: ActiveDiscount | null;
 }
 
 export interface Tariff {
   id: number;
   name: string;
   cost: number;
+  original_cost?: number;
+  discount_percent?: number;
   reward: number;
   photo: string | null;
   currency?: "RUB" | "XTR";
+}
+
+export interface TariffsResponse {
+  items: Tariff[];
+  active_discount: ActiveDiscount | null;
+}
+
+export interface RedeemPromocodeResponse {
+  message: string;
+  reward: number;
+  discount_percent: number;
+  code: string;
 }
 
 export interface Message {

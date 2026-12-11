@@ -1,5 +1,8 @@
 <template>
   <button class="tariff-card" @click="onCardClick">
+    <div v-if="hasDiscount" class="discount-badge">
+      -{{ tariff.discount_percent }}%
+    </div>
     <div v-if="isPopular" class="popular-badge">Популярное</div>
 
     <div class="tariff-card__content">
@@ -19,16 +22,20 @@
     </div>
 
     <div class="tariff-card__footer">
-      <span class="tariff-card__price"
-        >{{ tariff.cost.toLocaleString("ru-RU") }}
-        {{ tariff.currency === "XTR" ? "⭐" : "₽" }}</span
-      >
+      <span v-if="hasDiscount" class="tariff-card__old-price">
+        {{ tariff.original_cost!.toLocaleString("ru-RU") }}
+        {{ currencySymbol }}
+      </span>
+      <span class="tariff-card__price">
+        {{ tariff.cost.toLocaleString("ru-RU") }} {{ currencySymbol }}
+      </span>
       <span class="tariff-card__arrow">→</span>
     </div>
   </button>
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
 import type { Tariff } from "@/types";
 
 const props = defineProps<{
@@ -39,6 +46,17 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "select", tariff: Tariff): void;
 }>();
+
+const currencySymbol = computed(() =>
+  props.tariff.currency === "XTR" ? "⭐" : "₽",
+);
+
+const hasDiscount = computed(
+  () =>
+    Boolean(props.tariff.discount_percent && props.tariff.discount_percent > 0) &&
+    props.tariff.original_cost !== undefined &&
+    props.tariff.original_cost > props.tariff.cost,
+);
 
 function onCardClick() {
   emit("select", props.tariff);
@@ -82,6 +100,20 @@ function onCardClick() {
 
 .tariff-card:active {
   transform: scale(0.98);
+}
+
+.discount-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  background: linear-gradient(135deg, #ff3b30, #ff6b6b);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(255, 59, 48, 0.35);
+  z-index: 2;
 }
 
 .popular-badge {
@@ -139,10 +171,18 @@ function onCardClick() {
 .tariff-card__footer {
   margin-top: 16px;
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   width: 100%;
+}
+
+.tariff-card__old-price {
+  font-size: 13px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.45);
+  text-decoration: line-through;
 }
 
 .tariff-card__price {

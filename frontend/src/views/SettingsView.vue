@@ -2,12 +2,14 @@
 import { ref, onMounted, computed } from "vue";
 import { useUserStore } from "@/store/user";
 import { useAuthStore } from "@/store/auth";
+import { useTariffStore } from "@/store/tariff";
 import { useTelegram } from "@/composables/useTelegram";
 import { updatePreferredLLm, redeemPromocode } from "@/api/userApi";
 import router from "@/router";
 
 const userStore = useUserStore();
 const authStore = useAuthStore();
+const tariffStore = useTariffStore();
 const { openLink } = useTelegram();
 
 const isModelsExpanded = ref(false);
@@ -78,7 +80,13 @@ const handleRedeem = async () => {
     const res = await redeemPromocode(promoCode.value);
     promoStatus.value = { text: res.message, isError: false };
     promoCode.value = "";
-    await userStore.fetchUser();
+    if (res.reward > 0) {
+      await userStore.fetchUser();
+    }
+    if (res.discount_percent > 0) {
+      await userStore.loadSettingsInfo(true);
+      await tariffStore.loadTariffs(true);
+    }
   } catch (e: any) {
     promoStatus.value = {
       text: e.response?.data?.error || "Ошибка",
@@ -222,6 +230,15 @@ const logout = async () => {
             :class="['promo-status', { error: promoStatus.isError }]"
           >
             {{ promoStatus.text }}
+          </p>
+          <p
+            v-if="userStore.currentUser?.active_discount"
+            class="active-discount-hint"
+          >
+            🎟️ Активна скидка
+            -{{ userStore.currentUser.active_discount.discount_percent }}%
+            ({{ userStore.currentUser.active_discount.code }}) на покупку в
+            магазине
           </p>
         </div>
       </div>
@@ -511,6 +528,12 @@ const logout = async () => {
 }
 .promo-status.error {
   color: #ff453a;
+}
+.active-discount-hint {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #34c759;
+  text-align: center;
 }
 .btn-logout {
   background: rgba(255, 69, 58, 0.1);
