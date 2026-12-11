@@ -1,6 +1,12 @@
 from django.urls import include, path
 
-from .auth import refresh_token_view, telegram_auth_view
+from .auth import (
+    logout_view,
+    refresh_token_view,
+    telegram_auth_view,
+    web_auth_config_view,
+    web_login_verify_view,
+)
 from .character import (
     character_detail_view,
     character_list_view,
@@ -27,7 +33,10 @@ from .user import (
 
 auth_patterns = [
     path("telegram/", telegram_auth_view),
+    path("web/config/", web_auth_config_view),
+    path("web/verify/", web_login_verify_view),
     path("refresh/", refresh_token_view),
+    path("logout/", logout_view),
 ]
 
 urlpatterns = [

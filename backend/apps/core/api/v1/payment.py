@@ -1,13 +1,14 @@
 import logging
+import uuid
 
 import orjson
 from config.utils import R400, fast_json
-from django.db.models import F
 from django.views.decorators.csrf import csrf_exempt
 
 from apps.core.decorators import jwt_auth
-from apps.core.models import StarsTariff, Tariff, Transaction, User
+from apps.core.models import StarsTariff, Tariff, Transaction
 from apps.core.services.payment import (
+    complete_yookassa_transaction,
     create_telegram_stars_invoice,
     create_yookassa_payment,
     get_yookassa_payment,
@@ -74,9 +75,16 @@ async def create_payment_view(request):
     )
 
     description = f"Оплата тарифа «{tariff.name}» (ID: {request.user_id})"
-    yk_payment = await create_yookassa_payment(
-        float(tariff.cost), transaction.id, description
-    )
+    try:
+        yk_payment = await create_yookassa_payment(
+            float(tariff.cost), transaction.id, description
+        )
+    except Exception as e:
+        logger.error("Failed to create YooKassa payment: %s", str(e), exc_info=True)
+        await Transaction.objects.filter(id=transaction.id).aupdate(
+            status=Transaction.StatusChoices.FAILED
+        )
+        return fast_json({"error": "Ошибка создания платежа ЮKassa"}, status=400)
 
     await Transaction.objects.filter(id=transaction.id).aupdate(
         provider_payment_id=yk_payment.id
@@ -138,11 +146,35 @@ async def create_stars_payment_view(request):
 async def payment_status_view(request, transaction_id):
     tx = (
         await Transaction.objects.filter(id=transaction_id, user_id=request.user_id)
-        .values("status")
+        .values("id", "status", "provider", "provider_payment_id")
         .afirst()
     )
     if not tx:
         return fast_json({"error": "Transaction not found"}, status=404)
+
+    # Если вебхук ещё не дошёл (или локальная разработка), безопасно сверяем статус с API ЮKassa
+    if (
+        tx["status"] == Transaction.StatusChoices.PENDING
+        and tx["provider"] == Transaction.ProviderChoices.YOOKASSA
+        and tx["provider_payment_id"]
+    ):
+        try:
+            actual_payment = await get_yookassa_payment(tx["provider_payment_id"])
+            if actual_payment.status in ("succeeded", "canceled"):
+                result_status = await complete_yookassa_transaction(
+                    tx["id"],
+                    actual_payment.status,
+                    getattr(actual_payment.amount, "value", None),
+                    getattr(actual_payment.amount, "currency", None),
+                    getattr(actual_payment, "metadata", None),
+                )
+                if result_status in (
+                    Transaction.StatusChoices.SUCCESS,
+                    Transaction.StatusChoices.FAILED,
+                ):
+                    return fast_json({"status": result_status})
+        except Exception as e:
+            logger.warning("Failed to verify YooKassa status: %s", str(e))
 
     return fast_json({"status": tx["status"]})
 
@@ -158,37 +190,35 @@ async def yookassa_webhook_view(request):
         yk_payment_id = event_json.get("object", {}).get("id")
         event_type = event_json.get("event")
 
-        if not yk_payment_id:
+        if not yk_payment_id or event_type not in ("payment.succeeded", "payment.canceled"):
             return R400
 
         actual_payment = await get_yookassa_payment(yk_payment_id)
 
-        transaction = await Transaction.objects.filter(
+        tx = await Transaction.objects.filter(
             provider_payment_id=yk_payment_id,
             provider=Transaction.ProviderChoices.YOOKASSA,
-        ).afirst()
+        ).values("id", "status").afirst()
 
-        if not transaction:
+        if not tx:
             return fast_json({"status": "not found"}, status=200)
 
-        if transaction.status != Transaction.StatusChoices.PENDING:
+        if tx["status"] != Transaction.StatusChoices.PENDING:
             return fast_json({"status": "already processed"}, status=200)
 
-        if actual_payment.status == "succeeded" and event_type == "payment.succeeded":
-            await User.objects.filter(id=transaction.user_id).aupdate(
-                balance=F("balance") + transaction.reward
-            )
-            await Transaction.objects.filter(id=transaction.id).aupdate(
-                status=Transaction.StatusChoices.SUCCESS
-            )
-
-        elif actual_payment.status == "canceled" and event_type == "payment.canceled":
-            await Transaction.objects.filter(id=transaction.id).aupdate(
-                status=Transaction.StatusChoices.FAILED
+        if (
+            (actual_payment.status == "succeeded" and event_type == "payment.succeeded")
+            or (actual_payment.status == "canceled" and event_type == "payment.canceled")
+        ):
+            await complete_yookassa_transaction(
+                tx["id"],
+                actual_payment.status,
+                getattr(actual_payment.amount, "value", None),
+                getattr(actual_payment.amount, "currency", None),
+                getattr(actual_payment, "metadata", None),
             )
 
         return fast_json({"status": "ok"}, status=200)
 
     except Exception:
         return fast_json({"error": "bad request"}, status=400)
-    

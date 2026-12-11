@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { useTariffStore } from "@/store/tariff";
 import { useUserStore } from "@/store/user";
 import {
@@ -12,32 +13,61 @@ import { useToast } from "@/composables/useToast";
 import TariffCard from "@/components/TariffCard.vue";
 import type { Tariff } from "@/types";
 
+const route = useRoute();
+const router = useRouter();
 const tariffStore = useTariffStore();
 const userStore = useUserStore();
 const { isTelegramMiniApp, openInvoice } = useTelegram();
 const { showToast } = useToast();
 
 const isPaying = ref(false);
+const isCheckingReturn = ref(false);
 
-onMounted(() => {
-  tariffStore.loadTariffs();
-});
-
-const waitForStarsPayment = async (transactionId: string): Promise<boolean> => {
-  for (let i = 0; i < 6; i++) {
+const waitForPayment = async (
+  transactionId: string,
+  attempts = 8,
+  delayMs = 600,
+): Promise<"success" | "failed" | "pending"> => {
+  for (let i = 0; i < attempts; i++) {
     try {
       const { status } = await getPaymentStatus(transactionId);
-      if (status === "success") return true;
-      if (status === "failed") return false;
+      if (status === "success" || status === "failed") {
+        return status;
+      }
     } catch {
+      
     }
-    await new Promise((resolve) => setTimeout(resolve, 450));
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
-  return false;
+  return "pending";
 };
 
+onMounted(async () => {
+  tariffStore.loadTariffs();
+
+  const txId = route.query.tx;
+  if (typeof txId === "string" && txId.trim()) {
+    isCheckingReturn.value = true;
+    try {
+      const status = await waitForPayment(txId, 10, 800);
+      await userStore.fetchUser();
+
+      if (status === "success") {
+        showToast("Оплата прошла успешно! Баланс пополнен 💎", "success");
+      } else if (status === "failed") {
+        showToast("Оплата не была завершена", "error");
+      } else {
+        showToast("Платёж обрабатывается, баланс скоро обновится", "success");
+      }
+    } finally {
+      isCheckingReturn.value = false;
+      router.replace({ query: {} });
+    }
+  }
+});
+
 const handleSelectTariff = async (tariff: Tariff) => {
-  if (isPaying.value) return;
+  if (isPaying.value || isCheckingReturn.value) return;
   isPaying.value = true;
 
   try {
@@ -46,9 +76,9 @@ const handleSelectTariff = async (tariff: Tariff) => {
       const status = await openInvoice(res.invoice_url);
 
       if (status === "paid") {
-        const confirmed = await waitForStarsPayment(res.transaction_id);
+        const confirmed = await waitForPayment(res.transaction_id, 6, 450);
         await userStore.fetchUser();
-        if (confirmed) {
+        if (confirmed === "success") {
           showToast(`Баланс пополнен на ${tariff.reward} 💎`, "success");
         } else {
           showToast("Платёж обрабатывается, баланс скоро обновится", "success");
@@ -60,7 +90,7 @@ const handleSelectTariff = async (tariff: Tariff) => {
       const res = await createPayment(tariff.id);
       window.location.href = res.payment_url;
     }
-  } catch (e) {
+  } catch {
     showToast("Ошибка при создании платежа", "error");
   } finally {
     isPaying.value = false;
@@ -70,11 +100,23 @@ const handleSelectTariff = async (tariff: Tariff) => {
 
 <template>
   <div class="store-container">
+    <div class="payment-method-banner">
+      {{
+        isTelegramMiniApp
+          ? "Оплата через Telegram Stars ⭐"
+          : "Оплата картой или СБП через ЮKassa 💳"
+      }}
+    </div>
+
     <div
-      v-if="tariffStore.isLoading && tariffStore.tariffs.length === 0"
+      v-if="(tariffStore.isLoading && tariffStore.tariffs.length === 0) || isCheckingReturn"
       class="loader"
     >
       <div class="spinner"></div>
+    </div>
+
+    <div v-else-if="tariffStore.tariffs.length === 0" class="empty-state">
+      Тарифы временно недоступны
     </div>
 
     <div v-else class="tariffs-grid">
@@ -95,11 +137,28 @@ const handleSelectTariff = async (tariff: Tariff) => {
   height: 100%;
   overflow-y: auto;
 }
+.payment-method-banner {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+}
 .tariffs-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: 16px;
   padding-bottom: 20px;
+}
+.empty-state {
+  color: #8e8e93;
+  text-align: center;
+  padding-top: 80px;
+  font-size: 15px;
 }
 .loader {
   display: flex;

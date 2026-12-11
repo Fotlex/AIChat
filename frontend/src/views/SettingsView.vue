@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from "vue";
 import { useUserStore } from "@/store/user";
+import { useAuthStore } from "@/store/auth";
 import { useTelegram } from "@/composables/useTelegram";
 import { updatePreferredLLm, redeemPromocode } from "@/api/userApi";
 import router from "@/router";
 
 const userStore = useUserStore();
+const authStore = useAuthStore();
 const { openLink } = useTelegram();
 
 const isModelsExpanded = ref(false);
@@ -15,11 +17,10 @@ const copyStatus = ref("Скопировать");
 
 const isLoading = computed(() => !userStore.isSettingsLoaded);
 
-const botBaseLink = import.meta.env.VITE_TELEGRAM_BOT_LINK;
-
 const referralLink = computed(() => {
+  const base = import.meta.env.VITE_TELEGRAM_BOT_LINK || authStore.botUrl;
   const userId = userStore.currentUser?.id;
-  return userId ? `${botBaseLink}?startapp=ref_${userId}` : "";
+  return userId && base ? `${base}?startapp=ref_${userId}` : "";
 });
 
 const selectedModel = computed(() => {
@@ -39,7 +40,7 @@ const copyToClipboard = async () => {
     setTimeout(() => {
       copyStatus.value = "Скопировать";
     }, 2000);
-  } catch (err) {
+  } catch {
     copyStatus.value = "Ошибка ❌";
   }
 };
@@ -56,6 +57,7 @@ const shareReferralLink = () => {
 
 onMounted(() => {
   userStore.loadSettingsInfo();
+  authStore.fetchWebConfig();
 });
 
 const toggleModels = () => {
@@ -92,9 +94,10 @@ const openProfile = () => {
   }
 };
 
-const logout = () => {
-  localStorage.removeItem("access_token");
-  localStorage.removeItem("refresh_token");
+const logout = async () => {
+  await authStore.logout();
+  userStore.currentUser = null;
+  userStore.isSettingsLoaded = false;
   router.push("/login");
 };
 </script>

@@ -6,6 +6,7 @@ from apps.bot.models import BotSettings
 class BotConfigCache:
     _config = None
     _last_updated = 0
+    _bot_username: str | None = None
     TTL = 5
 
     @classmethod
@@ -26,3 +27,15 @@ class BotConfigCache:
                 }
             cls._last_updated = now
         return cls._config
+
+    @classmethod
+    async def get_bot_username(cls) -> str | None:
+        if cls._bot_username is None:
+            from apps.bot.engine import bot
+
+            try:
+                me = await bot.get_me()
+                cls._bot_username = me.username
+            except Exception:
+                return None
+        return cls._bot_username

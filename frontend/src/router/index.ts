@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from "vue-router";
 import LoginView from "@/views/LoginView.vue";
+import { useAuthStore } from "@/store/auth"
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -61,13 +62,19 @@ const router = createRouter({
   ],
 });
 
-router.beforeEach((to) => {
-  const isAuthenticated = !!localStorage.getItem("access_token");
-
-  if (to.name !== "login" && !isAuthenticated) {
-    return { name: "login" };
+router.beforeEach(async (to) => {
+  const authStore = useAuthStore();
+  if (!authStore.isInitialized) {
+    await authStore.initAuth();
   }
-  if (to.name === "login" && isAuthenticated) {
+
+  if (to.name !== "login" && !authStore.isAuthenticated) {
+    return {
+      name: "login",
+      query: to.fullPath !== "/" ? { redirect: to.fullPath } : undefined,
+    };
+  }
+  if (to.name === "login" && authStore.isAuthenticated) {
     return { name: "characters" };
   }
 });

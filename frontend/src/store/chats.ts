@@ -1,4 +1,5 @@
 import { defineStore } from "pinia";
+import { useAuthStore } from "./auth";
 import { shallowRef, triggerRef, computed, ref } from "vue";
 import apiClient from "@/api/apiClient";
 import type { Message, ChatState, Chat } from "@/types";
@@ -162,17 +163,24 @@ export const useChatsStore = defineStore("chats", () => {
 
     try {
       const token = localStorage.getItem("access_token");
-      const response = await fetch(
-        `/api/v1/chats/character/${state.characterId}/send/`,
-        {
+      const authStore = useAuthStore();
+      const doFetch = (token: string | null) =>
+        fetch(`/api/v1/chats/character/${state.characterId}/send/`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${token || ""}`,
           },
           body: JSON.stringify({ content: msg.content }),
-        },
-      );
+        });
+
+      let response = await doFetch(authStore.accessToken);
+      if (response.status === 401) {
+        const refreshed = await authStore.refreshAccessToken();
+        if (refreshed) {
+          response = await doFetch(refreshed);
+        }
+      }
 
       if (!response.ok) {
         if (response.status === 402) alert("Недостаточно кристаллов!");

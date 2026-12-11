@@ -21,7 +21,11 @@ export function useTelegram() {
   const isTelegramMiniApp = Boolean(tg?.initData);
 
   const openLink = (url: string) => {
-    tg?.openTelegramLink(url);
+    if (isTelegramMiniApp && tg?.openTelegramLink) {
+      tg.openTelegramLink(url);
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
   };
 
   const openInvoice = (url: string): Promise<InvoiceStatus> => {

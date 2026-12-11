@@ -1,3 +1,4 @@
+from .auth import RateLimitEntry, UserSession, WebLoginCode
 from .character import Character
 from .chat import Conversation, Message
 from .llm import LLMConfiguration
@@ -8,6 +9,9 @@ from .user import User
 
 __all__ = [
     "User",
+    "UserSession",
+    "WebLoginCode",
+    "RateLimitEntry",
     "Referral",
     "LLMConfiguration",
     "Character",
