@@ -1,300 +1,502 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watch, nextTick } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useVirtualizer } from "@tanstack/vue-virtual";
-import { useChatsStore } from "@/store/chats";
+import { keyOf, useChatsStore } from "@/store/chats";
 import { useUserStore } from "@/store/user";
 import { useCharactersStore } from "@/store/characters";
 import { usePreferencesStore } from "@/store/preferences";
 import { useToast } from "@/composables/useToast";
+import { useTelegram } from "@/composables/useTelegram";
 import { getCharacterById } from "@/api/charactersApi";
-import ChatHeader from "@/components/ChatHeader.vue";
-import ChatMessageBubble from "@/components/ChatMessageBubble.vue";
-import ModelPickerSheet from "@/components/ModelPickerSheet.vue";
+import { goBack } from "@/router/navigation";
+import type { ChatFontSize, ChatLayout, Message } from "@/types";
+import ChatHeader from "@/components/chat/ChatHeader.vue";
+import ChatMessage from "@/components/chat/ChatMessage.vue";
+import ChatComposer from "@/components/chat/ChatComposer.vue";
+import MessageActionSheet from "@/components/chat/MessageActionSheet.vue";
+import ModelPickerSheet from "@/components/chat/ModelPickerSheet.vue";
+import BaseSheet from "@/components/ui/BaseSheet.vue";
 import PhotoLightbox from "@/components/ui/PhotoLightbox.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 
 const route = useRoute();
 const router = useRouter();
-const chatsStore = useChatsStore();
+const chats = useChatsStore();
 const userStore = useUserStore();
 const charStore = useCharactersStore();
 const prefs = usePreferencesStore();
 const { showToast } = useToast();
+const { haptic } = useTelegram();
 
 const characterId = Number(route.params.id);
-const parentRef = ref<HTMLElement | null>(null);
-const messageInput = ref("");
-const textareaRef = ref<HTMLTextAreaElement | null>(null);
-const isModelSheetOpen = ref(false);
+
+const scrollRef = ref<HTMLElement | null>(null);
+const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null);
+
+const draft = ref(chats.getDraft(characterId));
+const editingKey = ref<string | null>(null);
+let stashedDraft = "";
+
+const sheetMsg = ref<Message | null>(null);
+const isModelsOpen = ref(false);
+const isStyleOpen = ref(false);
 const isPhotoOpen = ref(false);
+const showJump = ref(false);
+const failed = ref(false);
 
-const character = computed(
-  () => charStore.getCachedCharacter(characterId) || null,
+const LAYOUTS: { key: ChatLayout; label: string; hint: string }[] = [
+  { key: "novel", label: "Роман", hint: "Ответы как текст книги" },
+  { key: "bubbles", label: "Пузыри", hint: "Классический мессенджер" },
+];
+
+const SIZES: { key: ChatFontSize; label: string }[] = [
+  { key: "sm", label: "S" },
+  { key: "md", label: "M" },
+  { key: "lg", label: "L" },
+];
+
+const character = computed(() => charStore.getCachedCharacter(characterId));
+
+type Row =
+  | { kind: "intro"; key: string }
+  | { kind: "msg"; key: string; m: Message };
+
+const rows = computed<Row[]>(() => {
+  const st = chats.chatCache.get(characterId);
+  if (!st) return [];
+  const out: Row[] = [];
+  if (st.isFullyLoaded) out.push({ kind: "intro", key: "intro" });
+  for (const m of st.messages) out.push({ kind: "msg", key: keyOf(m), m });
+  return out;
+});
+
+const hasChat = computed(() =>
+  Boolean(chats.chatCache.get(characterId)?.chatId),
 );
-const chatState = computed(() => chatsStore.activeChatState);
 
-const messages = computed(() => {
-  if (chatsStore.activeCharacterId === null) return [];
-  return chatsStore.chatCache.get(chatsStore.activeCharacterId)?.messages ?? [];
+/** Only the very last message, if it's a real AI reply, can be regenerated. */
+const regenKey = computed(() => {
+  const last = rows.value[rows.value.length - 1];
+  if (last?.kind !== "msg" || last.m.role !== "assistant") return null;
+  return String(last.m.id).startsWith("welcome_") ? null : last.key;
 });
 
-const lastAssistantIndex = computed(() => {
-  for (let i = messages.value.length - 1; i >= 0; i--) {
-    if (messages.value[i]?.role === "assistant") return i;
-  }
-  return -1;
-});
+const busyHere = computed(
+  () => chats.isSending && chats.streamingCharacterId === characterId,
+);
+const blocked = computed(() => chats.isSending && !busyHere.value);
 
-const lastMsgLen = computed(() => {
-  const arr = messages.value;
-  return arr.length ? arr[arr.length - 1]!.content.length : 0;
-});
-
-const rowVirtualizer = useVirtualizer(
+const virtualizer = useVirtualizer(
   computed(() => ({
-    count: messages.value.length,
-    getScrollElement: () => parentRef.value,
-    estimateSize: () => 76,
-    overscan: 8,
-    getItemKey: (index) => messages.value[index]?.id ?? index,
+    count: rows.value.length,
+    getScrollElement: () => scrollRef.value,
+    estimateSize: (i: number) => (rows.value[i]?.kind === "intro" ? 240 : 96),
+    getItemKey: (i: number) => rows.value[i]?.key ?? i,
+    overscan: 6,
+    paddingStart: 8,
+    paddingEnd: 16,
   })),
 );
 
-const virtualRows = computed(() => rowVirtualizer.value.getVirtualItems());
-const totalSize = computed(() => rowVirtualizer.value.getTotalSize());
+const rendered = computed(() =>
+  virtualizer.value
+    .getVirtualItems()
+    .map((vr) => ({ vr, row: rows.value[vr.index] })),
+);
+const totalSize = computed(() => virtualizer.value.getTotalSize());
 
-let scrollRaf: number | null = null;
-const scrollToBottom = (behavior: ScrollBehavior = "auto") => {
-  if (scrollRaf !== null) return;
-  scrollRaf = requestAnimationFrame(() => {
-    scrollRaf = null;
-    if (!parentRef.value) return;
-    parentRef.value.scrollTo({
-      top: parentRef.value.scrollHeight,
-      behavior,
-    });
-  });
+const measure = (el: unknown) => {
+  if (el instanceof Element) virtualizer.value.measureElement(el);
 };
 
-onMounted(async () => {
-  if (!userStore.isSettingsLoaded) {
-    userStore.loadSettingsInfo();
-  }
-  if (!charStore.getCachedCharacter(characterId)) {
-    try {
-      const fetched = await getCharacterById(characterId);
-      charStore.cacheCharacter(fetched);
-    } catch {
-      router.back();
-      return;
-    }
-  }
-  await chatsStore.enterChat(characterId);
-  nextTick(() => scrollToBottom("auto"));
-});
+let stick = true;
+let bottomRaf = 0;
+
+function toBottom(smooth = false) {
+  if (bottomRaf) return;
+  bottomRaf = requestAnimationFrame(() => {
+    bottomRaf = 0;
+    const el = scrollRef.value;
+    if (!el) return;
+    if (smooth) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    else el.scrollTop = el.scrollHeight;
+  });
+}
+
+function settle() {
+  const n = rows.value.length;
+  if (n) virtualizer.value.scrollToIndex(n - 1, { align: "end" });
+  toBottom();
+}
+
+async function loadOlder() {
+  const st = chats.chatCache.get(characterId);
+  const el = scrollRef.value;
+  if (!st?.nextCursor || chats.isLoadingHistory || !el) return;
+  const prevHeight = el.scrollHeight;
+  const ok = await chats.loadHistory(characterId);
+  if (!ok) return;
+  await nextTick();
+  el.scrollTop += el.scrollHeight - prevHeight;
+}
+
+function onScroll() {
+  const el = scrollRef.value;
+  if (!el) return;
+  const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+  stick = gap < 120;
+  const jump = gap > 480;
+  if (jump !== showJump.value) showJump.value = jump;
+  if (el.scrollTop < 320) void loadOlder();
+}
+
+function jumpDown() {
+  stick = true;
+  toBottom(true);
+}
 
 watch(
-  [() => messages.value.length, lastMsgLen],
-  () => {
-    if (chatsStore.isLoadingHistory || !parentRef.value) return;
-    const el = parentRef.value;
-    const isNearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 180;
-    if (isNearBottom) {
-      scrollToBottom(chatsStore.isSending ? "auto" : "smooth");
+  () => rows.value.length,
+  (n, o) => {
+    if (n <= o) return;
+    const last = rows.value[n - 1];
+    if (stick || (last?.kind === "msg" && last.m.role === "user")) {
+      stick = true;
+      toBottom(true);
     }
   },
   { flush: "post" },
 );
 
-const handleScroll = (e: Event) => {
-  const el = e.target as HTMLElement;
-  if (
-    el.scrollTop < 100 &&
-    !chatsStore.isLoadingHistory &&
-    chatState.value?.nextCursor
-  ) {
-    const oldHeight = el.scrollHeight;
-    const oldTop = el.scrollTop;
+watch(
+  () => chats.streamText,
+  () => {
+    if (stick && busyHere.value) toBottom();
+  },
+  { flush: "post" },
+);
 
-    chatsStore.loadHistory(characterId).then((hasNew) => {
-      if (hasNew) {
-        nextTick(() => {
-          el.scrollTop = oldTop + (el.scrollHeight - oldHeight);
-        });
-      }
-    });
+onMounted(async () => {
+  if (!userStore.llms.length) void userStore.loadSettingsInfo();
+
+  if (!charStore.getCachedCharacter(characterId)) {
+    try {
+      charStore.cacheCharacter(await getCharacterById(characterId));
+    } catch {
+      failed.value = true;
+      return;
+    }
   }
-};
 
-const onInputResize = () => {
-  const el = textareaRef.value;
-  if (!el) return;
-  el.style.height = "24px";
-  el.style.height = `${Math.min(el.scrollHeight, 108)}px`;
-};
+  await chats.enterChat(characterId);
+  await nextTick();
+  settle();
+});
 
-const insertActionSyntax = () => {
-  const el = textareaRef.value;
-  if (!el) return;
-  const start = el.selectionStart ?? messageInput.value.length;
-  const end = el.selectionEnd ?? messageInput.value.length;
-  const val = messageInput.value;
+onBeforeUnmount(() => {
+  chats.saveDraft(characterId, editingKey.value ? stashedDraft : draft.value);
+  if (bottomRaf) cancelAnimationFrame(bottomRaf);
+});
 
-  if (start !== end) {
-    const selected = val.slice(start, end);
-    messageInput.value = `${val.slice(0, start)}*${selected}*${val.slice(end)}`;
-    nextTick(() => {
-      el.focus();
-      el.setSelectionRange(end + 2, end + 2);
-      onInputResize();
-    });
-  } else {
-    messageInput.value = `${val.slice(0, start)}**${val.slice(end)}`;
-    nextTick(() => {
-      el.focus();
-      el.setSelectionRange(start + 1, start + 1);
-      onInputResize();
-    });
-  }
-};
-
-const sendMessage = async () => {
-  if (chatsStore.isSending) {
-    chatsStore.stopGeneration();
+async function onSend() {
+  if (editingKey.value) {
+    saveEdit();
     return;
   }
-  if (!messageInput.value.trim()) return;
-  const text = messageInput.value;
-  messageInput.value = "";
-  if (textareaRef.value) {
-    textareaRef.value.style.height = "24px";
-  }
-  scrollToBottom("smooth");
-  await chatsStore.sendMessage(text);
-};
+  stick = true;
+  const ok = await chats.sendMessage(characterId, draft.value);
+  if (ok) draft.value = "";
+}
 
-const handleSelectModel = async (id: number) => {
-  const ok = await userStore.selectLlm(id);
-  if (ok) {
-    const model = userStore.llms.find((m) => m.id === id);
-    if (model) showToast(`Модель: ${model.name}`, "info");
-    isModelSheetOpen.value = false;
-  }
-};
+const editingPreview = computed(() => {
+  if (!editingKey.value) return null;
+  const row = rows.value.find((r) => r.key === editingKey.value);
+  return row?.kind === "msg" ? row.m.content.slice(0, 90) : "";
+});
 
-const handleCopy = async (content: string) => {
+function startEdit(m: Message) {
+  if (!editingKey.value) stashedDraft = draft.value;
+  editingKey.value = keyOf(m);
+  draft.value = m.content;
+  nextTick(() => composerRef.value?.focus());
+}
+
+function cancelEdit() {
+  editingKey.value = null;
+  draft.value = stashedDraft;
+  stashedDraft = "";
+}
+
+function saveEdit() {
+  const key = editingKey.value;
+  const text = draft.value.trim();
+  if (!key || !text) return;
+  void chats.editMessage(characterId, key, text);
+  cancelEdit();
+}
+
+function openActions(m: Message) {
+  if (m.is_pending || chats.streamingKey === keyOf(m)) return;
+  haptic("select");
+  sheetMsg.value = m;
+}
+
+const sheetCanEdit = computed(() => !chats.isSending);
+const sheetCanRegen = computed(
+  () =>
+    Boolean(sheetMsg.value) &&
+    keyOf(sheetMsg.value!) === regenKey.value &&
+    hasChat.value &&
+    !chats.isSending,
+);
+
+async function copyText(text: string) {
   try {
-    await navigator.clipboard.writeText(content);
-    showToast("Скопировано", "info");
+    await navigator.clipboard.writeText(text);
   } catch {
-    showToast("Не удалось скопировать", "error");
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
   }
-};
+}
 
-const handleMeasure = () => {
-  rowVirtualizer.value.measure();
+async function onCopy(m: Message) {
+  sheetMsg.value = null;
+  await copyText(m.content);
+  showToast("Скопировано", "info");
+}
+
+function onEdit(m: Message) {
+  sheetMsg.value = null;
+  startEdit(m);
+}
+
+function onRegenerate(m: Message) {
+  sheetMsg.value = null;
+  stick = true;
+  chats.regenerate(characterId, keyOf(m));
+}
+
+function onDelete(m: Message) {
+  sheetMsg.value = null;
+  if (editingKey.value === keyOf(m)) cancelEdit();
+  void chats.deleteMessage(characterId, keyOf(m));
+}
+
+const onRetry = (m: Message) => chats.retryMessage(characterId, keyOf(m));
+const onRegen = (m: Message) => {
+  stick = true;
+  chats.regenerate(characterId, keyOf(m));
 };
+const onVariant = (m: Message, dir: -1 | 1) =>
+  chats.selectVariant(characterId, keyOf(m), dir);
+
+async function onSelectModel(id: number) {
+  const ok = await userStore.selectLlm(id);
+  if (!ok) return;
+  isModelsOpen.value = false;
+  chats.dismissLowBalance();
+  const model = userStore.llms.find((m) => m.id === id);
+  if (model) showToast(`Модель: ${model.name}`, "info");
+}
+
+const openProfile = () =>
+  router.push({ name: "character-detail", params: { id: characterId } });
+const openWallet = () => router.push({ name: "wallet" });
 </script>
 
 <template>
-  <div class="chat-layout">
+  <div class="chat">
     <ChatHeader
       :character="character"
       :balance="userStore.balance"
-      :active-model="userStore.activeLlm"
-      @back="router.back()"
-      @open-photo="isPhotoOpen = true"
-      @open-profile="
-        router.push({ name: 'character-detail', params: { id: characterId } })
-      "
-      @open-models="isModelSheetOpen = true"
-      @open-store="router.push('/store')"
+      :typing="busyHere"
+      :model-name="userStore.activeLlm?.name ?? null"
+      @back="goBack(router, '/chats')"
+      @photo="isPhotoOpen = true"
+      @profile="openProfile"
+      @wallet="openWallet"
+      @style="isStyleOpen = true"
     />
 
-    <main ref="parentRef" class="messages-container" @scroll="handleScroll">
-      <div v-if="chatsStore.isLoadingHistory" class="history-loader">
-        <div class="spinner-small"></div>
-      </div>
-
-      <div class="virtual-sizer" :style="{ height: `${totalSize}px` }">
-        <div
-          v-for="virtualRow in virtualRows"
-          :key="virtualRow.key.toString()"
-          class="virtual-row-wrapper"
-          :style="{ transform: `translateY(${virtualRow.start}px)` }"
-          :data-index="virtualRow.index"
-          :ref="(el) => rowVirtualizer.measureElement(el as HTMLElement)"
-        >
-          <ChatMessageBubble
-            v-if="messages[virtualRow.index]"
-            :message="messages[virtualRow.index]!"
-            :is-last-assistant="virtualRow.index === lastAssistantIndex"
-            :is-sending="chatsStore.isSending"
-            :highlight-actions="prefs.highlightActions"
-            @retry="chatsStore.retryMessage"
-            @regenerate="chatsStore.regenerateMessage"
-            @edit="(p) => chatsStore.editMessage(p.id, p.content)"
-            @delete="chatsStore.deleteMessage"
-            @copy="handleCopy"
-            @resized="handleMeasure"
-          />
-        </div>
-      </div>
-    </main>
-
-    <div v-if="chatsStore.insufficientBalanceFlag" class="low-balance-banner">
-      <span>Недостаточно кристаллов для ответа</span>
-      <button type="button" @click="router.push('/store')">Пополнить →</button>
+    <div v-if="failed" class="state">
+      <p>Персонаж недоступен или был удалён</p>
+      <button type="button" class="btn btn-soft" @click="router.replace('/')">
+        В ленту
+      </button>
     </div>
 
-    <footer class="chat-footer">
-      <div class="chat-footer-inner">
-        <div class="input-wrapper">
-          <button
-            type="button"
-            class="action-syntax-btn"
-            title="Вставить действие *текст*"
-            aria-label="Вставить действие в звёздочках"
-            @click="insertActionSyntax"
-          >
-            *
-          </button>
+    <template v-else>
+      <div ref="scrollRef" class="feed scroll-y" @scroll.passive="onScroll">
+        <div class="feed-inner">
+          <div v-if="chats.isLoadingHistory" class="history-loader">
+            <div class="spinner"></div>
+          </div>
 
-          <textarea
-            ref="textareaRef"
-            v-model="messageInput"
-            placeholder="Написать сообщение..."
-            class="message-input"
-            rows="1"
-            @input="onInputResize"
-            @keydown.enter.exact.prevent="sendMessage"
-          ></textarea>
+          <div class="sizer" :style="{ height: `${totalSize}px` }">
+            <div
+              v-for="item in rendered"
+              :key="String(item.vr.key)"
+              :ref="measure"
+              :data-index="item.vr.index"
+              class="vrow"
+              :style="{ transform: `translate3d(0, ${item.vr.start}px, 0)` }"
+            >
+              <div v-if="item.row?.kind === 'intro'" class="intro">
+                <img
+                  class="intro-ava"
+                  :src="character?.photo || '/default-avatar.png'"
+                  :alt="character?.name"
+                  decoding="async"
+                />
+                <span class="eyebrow">Начало истории</span>
+                <h2 class="intro-name display">{{ character?.name }}</h2>
+                <p v-if="character?.tagline" class="intro-tag">
+                  {{ character.tagline }}
+                </p>
+                <span class="intro-hint">
+                  <AppIcon name="info" :size="13" />
+                  Нажмите на реплику: копировать, изменить, удалить
+                </span>
+              </div>
 
+              <ChatMessage
+                v-else-if="item.row?.kind === 'msg'"
+                :message="item.row.m"
+                :content="
+                  item.row.key === chats.streamingKey
+                    ? chats.streamText
+                    : item.row.m.content
+                "
+                :streaming="item.row.key === chats.streamingKey"
+                :author="character?.name ?? ''"
+                :highlight="prefs.highlightActions"
+                :tools="item.row.key === regenKey && !chats.isSending"
+                :can-regenerate="hasChat"
+                @open="openActions"
+                @retry="onRetry"
+                @regenerate="onRegen"
+                @variant="onVariant"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <transition name="fade">
+        <button
+          v-if="showJump"
+          type="button"
+          class="jump icon-btn"
+          aria-label="К последним сообщениям"
+          @click="jumpDown"
+        >
+          <AppIcon name="chevron-down" :size="20" />
+        </button>
+      </transition>
+
+      <ChatComposer
+        ref="composerRef"
+        v-model="draft"
+        :model-name="userStore.activeLlm?.name ?? null"
+        :model-cost="userStore.activeLlm?.cost_per_request ?? null"
+        :busy="busyHere"
+        :blocked="blocked"
+        :editing="editingPreview"
+        :low-balance="chats.lowBalance"
+        @send="onSend"
+        @stop="chats.stopGeneration()"
+        @models="isModelsOpen = true"
+        @cancel-edit="cancelEdit"
+        @topup="openWallet"
+      />
+    </template>
+
+    <MessageActionSheet
+      :message="sheetMsg"
+      :author="character?.name ?? ''"
+      :can-edit="sheetCanEdit"
+      :can-regenerate="sheetCanRegen"
+      @close="sheetMsg = null"
+      @copy="onCopy"
+      @edit="onEdit"
+      @regenerate="onRegenerate"
+      @delete="onDelete"
+    />
+
+    <ModelPickerSheet
+      :open="isModelsOpen"
+      :models="userStore.llms"
+      :selected-id="userStore.activeLlm?.id"
+      :balance="userStore.balance"
+      @close="isModelsOpen = false"
+      @select="onSelectModel"
+    />
+
+    <BaseSheet
+      :open="isStyleOpen"
+      title="Вид диалога"
+      subtitle="Меняется сразу, сохраняется на устройстве"
+      @close="isStyleOpen = false"
+    >
+      <div class="style-group">
+        <span class="eyebrow">Подача</span>
+        <div class="layouts">
           <button
+            v-for="l in LAYOUTS"
+            :key="l.key"
             type="button"
-            class="send-button"
-            :class="{ stopping: chatsStore.isSending }"
-            :disabled="!chatsStore.isSending && !messageInput.trim()"
-            :aria-label="chatsStore.isSending ? 'Остановить' : 'Отправить'"
-            @click="sendMessage"
+            class="layout"
+            :class="{ 'is-active': prefs.chatLayout === l.key }"
+            @click="prefs.chatLayout = l.key"
           >
-            <AppIcon
-              :name="chatsStore.isSending ? 'stop' : 'arrow-up'"
-              :size="17"
-            />
+            <span class="layout-art" :class="l.key" aria-hidden="true">
+              <i></i><i></i><i></i>
+            </span>
+            <span class="layout-name">{{ l.label }}</span>
+            <span class="layout-hint">{{ l.hint }}</span>
           </button>
         </div>
       </div>
-    </footer>
 
-    <ModelPickerSheet
-      :open="isModelSheetOpen"
-      :models="userStore.llms"
-      :selected-id="userStore.currentUser?.preferred_llm_id"
-      @close="isModelSheetOpen = false"
-      @select="handleSelectModel"
-    />
+      <div class="style-row">
+        <span class="style-label">Размер текста</span>
+        <div class="seg">
+          <button
+            v-for="s in SIZES"
+            :key="s.key"
+            type="button"
+            class="chip"
+            :class="{ 'is-active': prefs.chatFontSize === s.key }"
+            @click="prefs.chatFontSize = s.key"
+          >
+            {{ s.label }}
+          </button>
+        </div>
+      </div>
+
+      <label class="style-row">
+        <span class="style-label">Выделять *действия*</span>
+        <input
+          v-model="prefs.highlightActions"
+          type="checkbox"
+          class="switch"
+        />
+      </label>
+    </BaseSheet>
 
     <PhotoLightbox
       v-if="character"
@@ -308,170 +510,269 @@ const handleMeasure = () => {
 </template>
 
 <style scoped>
-.chat-layout {
+.chat {
   position: relative;
-  z-index: 1;
+  height: 100%;
   display: flex;
   flex-direction: column;
-  height: 100vh;
-  height: 100dvh;
   overflow: hidden;
+  background: var(--c-bg);
 }
 
-.messages-container {
+.feed {
   position: relative;
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  -webkit-overflow-scrolling: touch;
-  padding: 12px 12px 16px;
-  contain: strict;
-  width: 100%;
-  max-width: 920px;
-  margin: 0 auto;
 }
 
-.virtual-sizer {
-  width: 100%;
+.feed-inner {
   position: relative;
+  max-width: var(--reading-max);
+  margin: 0 auto;
+  padding: 0 16px;
 }
 
-.virtual-row-wrapper {
+.sizer {
+  position: relative;
+  width: 100%;
+}
+
+.vrow {
   position: absolute;
   top: 0;
   left: 0;
   width: 100%;
-  padding: 5px 0;
-  box-sizing: border-box;
-}
-
-.low-balance-banner {
-  max-width: 920px;
-  width: calc(100% - 24px);
-  margin: 0 auto 8px;
-  padding: 9px 14px;
-  border-radius: var(--radius-md);
-  background: rgba(239, 68, 68, 0.14);
-  border: 1px solid rgba(239, 68, 68, 0.35);
-  color: var(--danger);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.low-balance-banner button {
-  padding: 5px 10px;
-  border-radius: var(--radius-pill);
-  border: none;
-  background: var(--accent-gradient);
-  color: var(--text-on-accent);
-  font-size: 12px;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.chat-footer {
-  flex-shrink: 0;
-  padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
-  background: var(--bg-chrome);
-  border-top: 1px solid var(--border-subtle);
-}
-
-.chat-footer-inner {
-  width: 100%;
-  max-width: 920px;
-  margin: 0 auto;
-}
-
-.input-wrapper {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: 22px;
-  padding: 6px 7px;
-}
-
-.action-syntax-btn {
-  flex-shrink: 0;
-  width: 30px;
-  height: 32px;
-  border-radius: 50%;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font-size: 17px;
-  font-weight: 800;
-  line-height: 1;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.message-input {
-  flex: 1;
-  min-width: 0;
-  background: transparent;
-  border: none;
-  color: var(--text-primary);
-  padding: 5px 2px;
-  outline: none;
-  resize: none;
-  height: 24px;
-  line-height: 22px;
-  font-family: inherit;
-  font-size: 16px;
-}
-
-.send-button {
-  flex-shrink: 0;
-  background: var(--accent-gradient);
-  border: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  color: var(--text-on-accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: transform 0.12s ease;
-}
-
-.send-button.stopping {
-  background: var(--bg-surface-hover);
-  color: var(--text-primary);
-  border: 1px solid var(--border-strong);
-}
-
-.send-button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 
 .history-loader {
-  display: flex;
-  justify-content: center;
-  padding: 6px 0 12px;
+  position: absolute;
+  z-index: 2;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px;
+  border-radius: 50%;
+  background: var(--c-s1);
+  border: 1px solid var(--c-line);
 }
 
-.spinner-small {
+.history-loader .spinner {
   width: 18px;
   height: 18px;
-  border: 2px solid var(--border-strong);
-  border-top-color: var(--accent-primary);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+  border-width: 2px;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+.intro {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 24px 12px 28px;
+  text-align: center;
+}
+
+.intro-ava {
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  object-fit: cover;
+  margin-bottom: 6px;
+  background: var(--c-s2);
+  box-shadow:
+    0 0 0 4px var(--c-s1),
+    0 0 0 5px var(--c-line-strong);
+}
+
+.intro-name {
+  font-size: 28px;
+  line-height: 1.1;
+}
+
+.intro-tag {
+  max-width: 420px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--c-text-2);
+}
+
+.intro-hint {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--r-pill);
+  background: var(--c-s1);
+  border: 1px solid var(--c-line);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--c-text-3);
+}
+
+.jump {
+  position: absolute;
+  z-index: 6;
+  right: 16px;
+  bottom: calc(132px + var(--safe-bottom));
+  box-shadow: var(--shadow-2);
+}
+
+.state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--c-text-2);
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition:
+    opacity var(--t-base) ease,
+    transform var(--t-base) var(--ease-out);
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+  transform: translate3d(0, 8px, 0);
+}
+
+.style-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.layouts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.layout {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px;
+  border-radius: var(--r-md);
+  background: var(--c-s2);
+  border: 1.5px solid transparent;
+  text-align: left;
+  transition: border-color var(--t-base);
+}
+
+.layout.is-active {
+  border-color: var(--c-accent);
+}
+
+.layout-art {
+  width: 100%;
+  height: 54px;
+  margin-bottom: 6px;
+  padding: 8px;
+  border-radius: var(--r-sm);
+  background: var(--c-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.layout-art i {
+  display: block;
+  height: 8px;
+  border-radius: 4px;
+}
+
+.layout-art i:nth-child(1),
+.layout-art i:nth-child(3) {
+  width: 78%;
+  background: var(--c-s3);
+}
+
+.layout-art i:nth-child(2) {
+  width: 46%;
+  align-self: flex-end;
+  background: var(--c-accent);
+}
+
+.layout-art.novel i:nth-child(1),
+.layout-art.novel i:nth-child(3) {
+  width: 92%;
+  border-radius: 0;
+  height: 6px;
+  background: var(--c-line-strong);
+  box-shadow: -4px 0 0 var(--c-accent-line);
+}
+
+.layout-name {
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.layout-hint {
+  font-size: 11.5px;
+  color: var(--c-text-2);
+}
+
+.style-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  border-top: 1px solid var(--c-line);
+}
+
+.style-label {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.seg {
+  display: flex;
+  gap: 6px;
+}
+
+.seg .chip {
+  width: 40px;
+  justify-content: center;
+  padding: 0;
+}
+
+.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 46px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: var(--r-pill);
+  background: var(--c-s3);
+  cursor: pointer;
+  transition: background-color var(--t-base);
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform var(--t-base) var(--ease-spring);
+}
+
+.switch:checked {
+  background: var(--c-accent);
+}
+
+.switch:checked::after {
+  transform: translate3d(18px, 0, 0);
 }
 </style>

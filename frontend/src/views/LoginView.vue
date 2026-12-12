@@ -1,299 +1,386 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useAuthStore } from "@/store/auth";
-import { useTelegram } from "@/composables/useTelegram";
+import { consumeStartRoute, useTelegram } from "@/composables/useTelegram";
 import CurrencyMark from "@/components/ui/CurrencyMark.vue";
+import AppIcon from "@/components/ui/AppIcon.vue";
+
+const CODE_LEN = 6;
 
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
-const { isTelegramMiniApp } = useTelegram();
+const { isTelegramMiniApp, haptic } = useTelegram();
 
 const errorMsg = ref("");
 const isLoading = ref(false);
 const code = ref("");
+const focused = ref(false);
+const codeRef = ref<HTMLInputElement | null>(null);
 
-const loginBotUrl = computed(() => {
-  if (!authStore.botUrl) return "";
-  return `${authStore.botUrl}?start=login`;
-});
+const botLink = computed(() =>
+  authStore.botUrl ? `${authStore.botUrl}?start=login` : "",
+);
 
-const redirectAfterLogin = () => {
-  const redirect = route.query.redirect;
-  if (typeof redirect === "string" && redirect.startsWith("/")) {
-    router.replace(redirect);
-  } else {
-    router.replace("/");
+function goNext() {
+  const r = route.query.redirect;
+  const safe =
+    typeof r === "string" && r.startsWith("/") && !r.startsWith("//");
+  router.replace(safe ? r : (consumeStartRoute() ?? "/"));
+}
+
+async function telegramLogin() {
+  const initData = window.Telegram?.WebApp?.initData;
+  if (!initData) return;
+  errorMsg.value = "";
+  isLoading.value = true;
+  try {
+    await authStore.loginWithTelegram(initData);
+    goNext();
+  } catch (e: unknown) {
+    errorMsg.value =
+      (e as { response?: { data?: { error?: string } } })?.response?.data
+        ?.error || "Не удалось войти через Telegram";
+  } finally {
+    isLoading.value = false;
   }
-};
+}
 
 onMounted(async () => {
-  const tg = window.Telegram?.WebApp;
-
-  if (isTelegramMiniApp && tg?.initData) {
-    isLoading.value = true;
-    tg.ready?.();
-    tg.expand?.();
-
-    try {
-      await authStore.loginWithTelegram(tg.initData);
-      redirectAfterLogin();
-    } catch (e: unknown) {
-      errorMsg.value =
-        (e as { response?: { data?: { error?: string } } })?.response?.data
-          ?.error || "Ошибка авторизации";
-    } finally {
-      isLoading.value = false;
-    }
+  if (isTelegramMiniApp) {
+    await telegramLogin();
   } else {
-    await authStore.fetchWebConfig();
+    void authStore.fetchWebConfig();
+    await nextTick();
+    codeRef.value?.focus();
   }
 });
 
-const onCodeInput = (e: Event) => {
+function onCodeInput(e: Event) {
   const val = (e.target as HTMLInputElement).value
     .replace(/\D/g, "")
-    .slice(0, 6);
+    .slice(0, CODE_LEN);
   code.value = val;
-};
+  (e.target as HTMLInputElement).value = val;
+  if (errorMsg.value) errorMsg.value = "";
+  if (val.length === CODE_LEN) void webLogin();
+}
 
-const handleWebLogin = async () => {
-  if (code.value.length !== 6 || isLoading.value) return;
+async function webLogin() {
+  if (code.value.length !== CODE_LEN || isLoading.value) return;
   isLoading.value = true;
   errorMsg.value = "";
-
   try {
     await authStore.loginWithWebCode(code.value);
-    redirectAfterLogin();
+    goNext();
   } catch (e: unknown) {
     errorMsg.value =
       (e as { response?: { data?: { error?: string } } })?.response?.data
         ?.error || "Неверный или просроченный код";
+    haptic("error");
+    code.value = "";
+    await nextTick();
+    codeRef.value?.focus();
   } finally {
     isLoading.value = false;
   }
-};
+}
 </script>
 
 <template>
-  <div class="auth-wrapper">
-    <div class="auth-card">
-      <div class="logo">
-        <div class="logo-box">
-          <CurrencyMark :size="24" />
-        </div>
-        <h2>AIChat</h2>
+  <div class="login">
+    <div class="ambient" aria-hidden="true"></div>
+
+    <div class="card page-in">
+      <div class="brand">
+        <span class="brand-gem"><CurrencyMark :size="56" /></span>
+        <h1 class="wordmark display">AIChat</h1>
+        <p class="slogan">Истории, которые отвечают</p>
       </div>
 
-      <div v-if="isTelegramMiniApp" class="status-container">
-        <div v-if="!errorMsg" class="loader">
+      <div v-if="isTelegramMiniApp" class="tg">
+        <template v-if="!errorMsg">
           <div class="spinner"></div>
-          <p>Вход через Telegram...</p>
-        </div>
-        <p v-else class="error-text">{{ errorMsg }}</p>
+          <p class="muted">Входим через Telegram…</p>
+        </template>
+        <template v-else>
+          <p class="error">{{ errorMsg }}</p>
+          <button
+            type="button"
+            class="btn btn-primary btn-block"
+            :disabled="isLoading"
+            @click="telegramLogin"
+          >
+            <AppIcon name="refresh" :size="16" />
+            Попробовать снова
+          </button>
+        </template>
       </div>
 
-      <div v-else class="web-login">
-        <p class="subtitle">
-          Войдите через Telegram, чтобы синхронизировать баланс, диалоги и ваших
-          персонажей.
-        </p>
+      <div v-else class="web">
+        <ol class="steps">
+          <li>
+            <span class="num">1</span>
+            <div class="step-body">
+              <span class="step-title">Получите код в боте</span>
+              <a
+                v-if="botLink"
+                :href="botLink"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-soft btn-sm tg-btn"
+              >
+                <AppIcon name="send" :size="15" />
+                Открыть Telegram
+              </a>
+              <span v-else class="muted small">
+                Отправьте боту команду <code>/login</code>
+              </span>
+            </div>
+          </li>
+          <li>
+            <span class="num">2</span>
+            <div class="step-body">
+              <span class="step-title">Введите 6 цифр</span>
+              <label
+                class="cells"
+                :class="{ error: !!errorMsg, busy: isLoading }"
+              >
+                <input
+                  ref="codeRef"
+                  class="cells-input"
+                  :value="code"
+                  type="text"
+                  inputmode="numeric"
+                  autocomplete="one-time-code"
+                  :maxlength="CODE_LEN"
+                  aria-label="Код из бота"
+                  @input="onCodeInput"
+                  @focus="focused = true"
+                  @blur="focused = false"
+                />
+                <span
+                  v-for="i in CODE_LEN"
+                  :key="i"
+                  class="cell"
+                  :class="{
+                    filled: code.length >= i,
+                    cur: focused && code.length === i - 1,
+                  }"
+                >
+                  {{ code[i - 1] ?? "" }}
+                </span>
+              </label>
+            </div>
+          </li>
+        </ol>
 
-        <a
-          v-if="loginBotUrl"
-          :href="loginBotUrl"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="tg-bot-btn"
+        <p v-if="errorMsg" class="error">{{ errorMsg }}</p>
+
+        <button
+          type="button"
+          class="btn btn-primary btn-lg btn-block"
+          :disabled="code.length !== CODE_LEN || isLoading"
+          @click="webLogin"
         >
-          1. Получить код в Telegram-боте
-        </a>
-        <p v-else class="hint-text">
-          Отправьте команду <code>/login</code> нашему Telegram-боту, чтобы
-          получить код.
-        </p>
-
-        <form class="code-form" @submit.prevent="handleWebLogin">
-          <label class="code-label">2. Введите 6-значный код</label>
-          <input
-            :value="code"
-            type="text"
-            inputmode="numeric"
-            autocomplete="one-time-code"
-            placeholder="000000"
-            maxlength="6"
-            class="code-input"
-            @input="onCodeInput"
-          />
-
-          <p v-if="errorMsg" class="error-text">{{ errorMsg }}</p>
-
-          <button
-            type="submit"
-            class="submit-btn"
-            :disabled="code.length !== 6 || isLoading"
-          >
-            {{ isLoading ? "Проверка..." : "Войти" }}
-          </button>
-        </form>
+          <span v-if="isLoading" class="spinner"></span>
+          <template v-else>Войти</template>
+        </button>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.auth-wrapper {
+.login {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--safe-top) + 16px) 16px calc(var(--safe-bottom) + 16px);
+  overflow-y: auto;
+}
+
+.card {
   position: relative;
   z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 100vh;
-  min-height: 100dvh;
-  width: 100%;
-  padding: 16px;
-}
-
-.auth-card {
-  background: var(--bg-elevated);
-  padding: 28px 22px;
-  border-radius: var(--radius-xl);
   width: 100%;
   max-width: 400px;
-  text-align: center;
-  box-shadow: var(--shadow-card);
-  border: 1px solid var(--border-strong);
-  color: var(--text-primary);
-}
-
-.logo {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  margin-bottom: 20px;
-}
-
-.logo-box {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  background: var(--accent-soft);
-  border: 1px solid var(--border-subtle);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.status-container {
-  min-height: 80px;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  gap: 28px;
 }
 
-.loader {
+.brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.brand-gem {
+  margin-bottom: 8px;
+  animation: float 4s ease-in-out infinite;
+}
+
+:root[data-fx="lite"] .brand-gem {
+  animation: none;
+}
+
+@keyframes float {
+  50% {
+    transform: translate3d(0, -6px, 0) rotate(-4deg);
+  }
+}
+
+.wordmark {
+  font-size: 44px;
+  line-height: 1;
+}
+
+.slogan {
+  font-size: 15px;
+  color: var(--c-text-2);
+}
+
+.tg {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 14px;
+  min-height: 96px;
+  justify-content: center;
 }
 
-.spinner {
-  width: 28px;
-  height: 28px;
-  border: 3px solid var(--border-strong);
-  border-top-color: var(--accent-primary);
-  border-radius: 50%;
-  animation: spin 0.85s linear infinite;
+.muted {
+  color: var(--c-text-2);
+  font-size: 14px;
 }
 
-.web-login {
+.small {
+  font-size: 13px;
+}
+
+.error {
+  color: var(--c-danger);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.web {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  padding: 20px;
+  border-radius: var(--r-xl);
+  background: var(--c-s1);
+  border: 1px solid var(--c-line);
 }
 
-.subtitle {
-  font-size: 14px;
-  color: var(--text-secondary);
-  line-height: 1.45;
-}
-
-.tg-bot-btn {
-  display: block;
-  width: 100%;
-  padding: 13px;
-  border-radius: var(--radius-md);
-  background: #2481cc;
-  color: #fff;
-  font-weight: 700;
-  font-size: 14.5px;
-  text-decoration: none;
-}
-
-.hint-text {
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.code-form {
+.steps {
+  list-style: none;
   display: flex;
   flex-direction: column;
+  gap: 18px;
+}
+
+.steps li {
+  display: flex;
   gap: 12px;
 }
 
-.code-label {
-  font-size: 13px;
-  color: var(--text-muted);
+.num {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--c-s3);
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.step-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.step-title {
+  font-size: 14.5px;
   font-weight: 700;
+  line-height: 26px;
 }
 
-.code-input {
+.tg-btn {
+  color: var(--c-text);
+}
+
+code {
+  font-family: var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--c-s2);
+}
+
+.cells {
+  position: relative;
   width: 100%;
-  padding: 13px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  font-size: 24px;
-  font-weight: 800;
-  letter-spacing: 8px;
-  text-align: center;
-  outline: none;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  cursor: text;
 }
 
-.code-input:focus {
-  border-color: var(--accent-primary);
-}
-
-.submit-btn {
+.cells-input {
+  position: absolute;
+  inset: 0;
   width: 100%;
-  padding: 14px;
-  border-radius: var(--radius-md);
-  border: none;
-  background: var(--accent-gradient);
-  color: var(--text-on-accent);
-  font-size: 15.5px;
+  opacity: 0;
+  border: 0;
+  color: transparent;
+  caret-color: transparent;
+  font-size: 16px;
+}
+
+.cell {
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  background: var(--c-s2);
+  border: 1.5px solid var(--c-line);
+  font-size: 22px;
   font-weight: 800;
-  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition:
+    border-color var(--t-base),
+    transform var(--t-fast) var(--ease-out);
 }
 
-.submit-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.cell.filled {
+  border-color: var(--c-line-strong);
 }
 
-.error-text {
-  color: var(--danger);
-  font-size: 13.5px;
-  font-weight: 600;
+.cell.cur {
+  border-color: var(--c-accent);
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+.cells.error .cell {
+  border-color: var(--c-danger);
+}
+
+.cells.busy .cell {
+  opacity: 0.6;
 }
 </style>

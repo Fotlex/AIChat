@@ -1,385 +1,316 @@
+<script lang="ts">
+import type { Character } from "@/types";
+
+interface ProfileEntry {
+  at: number;
+  user: { id?: number; username: string | null };
+  chars: Character[];
+}
+
+const PROFILE_TTL_MS = 60_000;
+const profileCache = new Map<number, ProfileEntry>();
+</script>
+
 <script setup lang="ts">
-import { ref, onMounted, computed } from "vue";
+import { computed, onMounted, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { useUserStore } from "@/store/user";
 import { useCharactersStore } from "@/store/characters";
-import {
-  getSettingsInfo,
-  getAuthorProfile,
-  updateProfile,
-} from "@/api/userApi";
-import { useRoute, useRouter } from "vue-router";
-import { useToast } from "@/composables/useToast";
-import type { Character } from "@/types";
+import { getAuthorProfile, getSettingsInfo } from "@/api/userApi";
+import { goBack } from "@/router/navigation";
+import { formatCompactNumber } from "@/utils/format";
 import BackButton from "@/components/BackButton.vue";
 import CharacterCard from "@/components/CharacterCard.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
-import CurrencyMark from "@/components/ui/CurrencyMark.vue";
 
-const userStore = useUserStore();
-const charStore = useCharactersStore();
 const route = useRoute();
 const router = useRouter();
-const { showToast } = useToast();
-
-const profileData = ref<{ id?: number; username: string | null } | null>(null);
-const profileCharacters = ref<Character[]>([]);
-const isEditing = ref(false);
-const editName = ref("");
-const isLoading = ref(true);
+const userStore = useUserStore();
+const charStore = useCharactersStore();
 
 const targetId = Number(route.params.id);
-const isMyProfile = computed(() => targetId === userStore.currentUser?.id);
+const entry = ref<ProfileEntry | null>(profileCache.get(targetId) ?? null);
+const failed = ref(false);
 
-const openDetail = (id: number) => {
-  router.push({ name: "character-detail", params: { id } });
-};
+const isMine = computed(() => targetId === userStore.currentUser?.id);
 
-const openEdit = (id: number) => {
-  router.push({ name: "character-edit", params: { id } });
-};
+const chars = computed<Character[]>(() =>
+  (entry.value?.chars ?? []).map((c) => ({
+    ...(charStore.getCachedCharacter(c.id) ?? c),
+  })),
+);
+
+const totalLikes = computed(() =>
+  chars.value.reduce((sum, c) => sum + (c.likes_count || 0), 0),
+);
+
+const name = computed(() => entry.value?.user.username || "автор");
+const initial = computed(() => name.value.charAt(0).toUpperCase());
 
 onMounted(async () => {
+  await userStore.bootstrap();
+  const cached = entry.value;
+  const fresh = cached && Date.now() - cached.at < PROFILE_TTL_MS;
+  if (fresh && !isMine.value) return;
+
   try {
-    if (!userStore.currentUser) {
-      await userStore.fetchUser();
-    }
-
-    if (isMyProfile.value) {
-      const data = await getSettingsInfo();
-      profileData.value = data.user;
-      profileCharacters.value = data.my_characters;
-      editName.value = data.user.username || "";
+    let next: ProfileEntry;
+    if (isMine.value) {
+      const d = await getSettingsInfo();
+      next = { at: Date.now(), user: d.user, chars: d.my_characters };
     } else {
-      const data = await getAuthorProfile(targetId);
-      profileData.value = data.user;
-      profileCharacters.value = data.characters;
+      const d = await getAuthorProfile(targetId);
+      next = { at: Date.now(), user: d.user, chars: d.characters };
     }
-
-    profileCharacters.value.forEach((c) => charStore.cacheCharacter(c));
+    for (const c of next.chars) charStore.cacheCharacter(c);
+    profileCache.set(targetId, next);
+    entry.value = next;
   } catch {
-    showToast("Профиль не найден", "error");
-    router.back();
-  } finally {
-    isLoading.value = false;
+    if (!cached) failed.value = true;
   }
 });
 
-const saveName = async () => {
-  if (
-    !isMyProfile.value ||
-    !profileData.value ||
-    !editName.value.trim() ||
-    editName.value.trim() === profileData.value.username
-  ) {
-    isEditing.value = false;
-    return;
-  }
-  try {
-    await updateProfile(editName.value.trim());
-    profileData.value.username = editName.value.trim();
-    await userStore.fetchUser(true);
-    isEditing.value = false;
-    showToast("Никнейм обновлён", "success");
-  } catch (e: unknown) {
-    const msg =
-      (e as { response?: { data?: { error?: string } } })?.response?.data
-        ?.error || "Не удалось обновить никнейм";
-    showToast(msg, "error");
-  }
-};
+const openDetail = (id: number) =>
+  router.push({ name: "character-detail", params: { id } });
+const openEdit = (id: number) =>
+  router.push({ name: "character-edit", params: { id } });
 </script>
 
 <template>
-  <div class="profile-page">
-    <header class="top-bar">
-      <div class="top-bar-inner">
-        <BackButton @click="router.back()" />
-        <h1 class="page-title">
-          {{ isMyProfile ? "Мой аккаунт" : "Профиль автора" }}
-        </h1>
-        <div class="spacer"></div>
-      </div>
+  <div class="profile page-in">
+    <header class="bar">
+      <BackButton @click="goBack(router)" />
+      <span class="bar-spacer"></span>
+      <button
+        v-if="isMine"
+        type="button"
+        class="icon-btn"
+        aria-label="Настройки"
+        @click="router.push({ name: 'me' })"
+      >
+        <AppIcon name="sliders" :size="17" />
+      </button>
     </header>
 
-    <div v-if="isLoading" class="loader">
+    <div v-if="failed" class="state">
+      <p>Профиль не найден</p>
+      <button type="button" class="btn btn-soft" @click="router.replace('/')">
+        В ленту
+      </button>
+    </div>
+
+    <div v-else-if="!entry" class="state">
       <div class="spinner"></div>
     </div>
 
-    <div v-else-if="profileData" class="profile-scroll-area">
-      <div class="profile-body">
-        <section class="user-hero">
-          <div class="main-avatar">
-            {{ profileData.username?.[0]?.toUpperCase() || "?" }}
-          </div>
+    <div v-else class="scroll scroll-y">
+      <div class="frame">
+        <section class="hero">
+          <span class="ava display">{{ initial }}</span>
+          <h1 class="handle display">@{{ name }}</h1>
+          <p class="role">{{ isMine ? "Это вы" : "Автор персонажей" }}</p>
 
-          <div class="name-section">
-            <button
-              v-if="!isEditing"
-              type="button"
-              class="name-display"
-              :class="{ clickable: isMyProfile }"
-              @click="isMyProfile && (isEditing = true)"
-            >
-              <span class="user-handle">
-                @{{ profileData.username || "user" }}
-              </span>
-              <AppIcon v-if="isMyProfile" name="edit" :size="14" />
-            </button>
-
-            <div v-else class="name-edit-field">
-              <input
-                v-model="editName"
-                maxlength="20"
-                autofocus
-                @blur="saveName"
-                @keyup.enter="saveName"
-              />
-            </div>
-          </div>
-
-          <div class="stats-container">
-            <div v-if="isMyProfile" class="stat-item">
-              <span class="val">
-                <span>{{ userStore.balance }}</span>
-                <CurrencyMark :size="16" />
-              </span>
-              <span class="lab">Баланс</span>
-            </div>
-            <div v-if="isMyProfile" class="vertical-divider"></div>
-            <div class="stat-item">
-              <span class="val">{{ profileCharacters.length }}</span>
-              <span class="lab">Персонажей</span>
-            </div>
+          <div class="facts">
+            <span class="fact">
+              <strong>{{ chars.length }}</strong>
+              героев
+            </span>
+            <span class="dot" aria-hidden="true"></span>
+            <span class="fact">
+              <AppIcon name="heart-filled" :size="13" class="like" />
+              <strong>{{ formatCompactNumber(totalLikes) }}</strong>
+            </span>
           </div>
         </section>
 
-        <section class="characters-section">
-          <h2 class="section-title">Герои автора</h2>
+        <div class="list-head">
+          <span class="eyebrow">{{
+            isMine ? "Ваши герои" : "Герои автора"
+          }}</span>
+          <button
+            v-if="isMine"
+            type="button"
+            class="btn btn-soft btn-sm"
+            @click="router.push({ name: 'create' })"
+          >
+            <AppIcon name="wand" :size="15" />
+            Новый
+          </button>
+        </div>
 
-          <div v-if="profileCharacters.length === 0" class="empty-state">
-            Нет созданных персонажей
-          </div>
+        <div v-if="!chars.length" class="empty">
+          <AppIcon name="sparkles" :size="26" />
+          <p>
+            {{
+              isMine
+                ? "Создайте первого героя — он появится здесь"
+                : "У автора пока нет публичных героев"
+            }}
+          </p>
+        </div>
 
-          <div v-else class="chars-grid">
-            <div v-for="c in profileCharacters" :key="c.id" class="grid-cell">
-              <CharacterCard
-                :character="c"
-                :show-moderation="isMyProfile"
-                :can-edit="isMyProfile"
-                @select="openDetail"
-                @like="charStore.toggleLike"
-                @edit="openEdit"
-              />
-            </div>
+        <div v-else class="grid">
+          <div v-for="(c, i) in chars" :key="c.id" class="cell">
+            <CharacterCard
+              :character="c"
+              :eager="i < 4"
+              :show-moderation="isMine"
+              :can-edit="isMine"
+              @select="openDetail"
+              @like="charStore.toggleLike"
+              @edit="openEdit"
+            />
           </div>
-        </section>
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.profile-page {
+.profile {
   position: relative;
-  z-index: 1;
-  height: 100vh;
-  height: 100dvh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-.top-bar {
+.bar {
   flex-shrink: 0;
-  padding-top: env(safe-area-inset-top);
-  background: var(--bg-chrome);
-  border-bottom: 1px solid var(--border-subtle);
+  height: calc(var(--header-h) + var(--safe-top));
+  padding: var(--safe-top) 16px 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
-.top-bar-inner {
-  height: var(--header-height);
-  padding: 0 16px;
-  max-width: 960px;
+.bar-spacer {
+  flex: 1;
+}
+
+.state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--c-text-2);
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 0 16px calc(32px + var(--safe-bottom));
+}
+
+.frame {
+  max-width: var(--content-max);
   margin: 0 auto;
+}
+
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0 26px;
+  text-align: center;
+}
+
+.ava {
+  width: 92px;
+  height: 92px;
+  margin-bottom: 10px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 40px;
+  background: var(--c-s2);
+  color: var(--c-text);
+  box-shadow:
+    0 0 0 5px var(--c-bg),
+    0 0 0 6px var(--c-accent-line);
+}
+
+.handle {
+  max-width: 100%;
+  font-size: 32px;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+
+.role {
+  font-size: 13px;
+  color: var(--c-text-3);
+  font-weight: 600;
+}
+
+.facts {
+  margin-top: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--r-pill);
+  background: var(--c-s1);
+  border: 1px solid var(--c-line);
+  font-size: 13px;
+  color: var(--c-text-2);
+}
+
+.fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.fact strong {
+  color: var(--c-text);
+  font-weight: 800;
+}
+
+.like {
+  color: var(--c-like);
+}
+
+.dot {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--c-text-3);
+}
+
+.list-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-}
-
-.page-title {
-  font-size: 16px;
-  font-weight: 800;
-}
-
-.spacer {
-  width: 36px;
-}
-
-.profile-scroll-area {
-  flex: 1;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  padding: 20px 14px calc(36px + env(safe-area-inset-bottom));
-}
-
-.profile-body {
-  max-width: 920px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 22px;
-}
-
-.user-hero {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 20px 16px;
-  border-radius: var(--radius-xl);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-card);
-}
-
-.main-avatar {
-  width: 82px;
-  height: 82px;
-  background: var(--accent-gradient);
-  border-radius: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 34px;
-  font-weight: 900;
-  color: var(--text-on-accent);
-  margin-bottom: 12px;
-  box-shadow: 0 10px 24px var(--accent-glow);
-}
-
-.name-display {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: none;
-  background: transparent;
-  color: var(--text-primary);
-  cursor: default;
-}
-
-.name-display.clickable {
-  cursor: pointer;
-}
-
-.user-handle {
-  font-size: 21px;
-  font-weight: 800;
-}
-
-.name-edit-field input {
-  background: var(--bg-surface);
-  border: 1.5px solid var(--accent-primary);
-  border-radius: var(--radius-md);
-  padding: 7px 12px;
-  color: var(--text-primary);
-  text-align: center;
-  font-size: 17px;
-  outline: none;
-}
-
-.stats-container {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 24px;
-  margin-top: 16px;
-  padding: 10px 22px;
-  border-radius: var(--radius-lg);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-
-.stat-item {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-.val {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 18px;
-  font-weight: 900;
-}
-
-.lab {
-  font-size: 11px;
-  color: var(--text-secondary);
-  font-weight: 600;
-  margin-top: 2px;
-}
-
-.vertical-divider {
-  width: 1px;
-  height: 24px;
-  background: var(--border-subtle);
-}
-
-.section-title {
-  font-size: 12px;
-  font-weight: 800;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.7px;
   margin-bottom: 12px;
 }
 
-.empty-state {
-  color: var(--text-secondary);
-  font-size: 14px;
-}
-
-.chars-grid {
+.grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
   gap: 12px;
 }
 
-@media (min-width: 640px) {
-  .chars-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+.cell {
+  aspect-ratio: 1 / 1.38;
+  content-visibility: auto;
+  contain-intrinsic-size: 160px 220px;
 }
 
-@media (min-width: 900px) {
-  .chars-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-.grid-cell {
-  height: 244px;
-}
-
-.loader {
-  flex: 1;
+.empty {
   display: flex;
-  justify-content: center;
+  flex-direction: column;
   align-items: center;
-}
-
-.spinner {
-  width: 28px;
-  height: 28px;
-  border: 3px solid var(--border-strong);
-  border-top-color: var(--accent-primary);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+  gap: 10px;
+  padding: 48px 20px;
+  text-align: center;
+  color: var(--c-text-2);
+  font-size: 14px;
 }
 </style>

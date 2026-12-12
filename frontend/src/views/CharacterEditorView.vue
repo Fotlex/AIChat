@@ -1,6 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import {
   createCharacterApi,
   deleteCharacterApi,
@@ -10,178 +17,339 @@ import {
 import { useUserStore } from "@/store/user";
 import { useCharactersStore } from "@/store/characters";
 import { useToast } from "@/composables/useToast";
+import { useTelegram } from "@/composables/useTelegram";
 import { compressAvatarImage } from "@/utils/image";
+import { goBack } from "@/router/navigation";
+import { CREATE_CHARACTER_COST } from "@/constants";
+import type { Character, CharacterGender } from "@/types";
 import BackButton from "@/components/BackButton.vue";
+import CharacterCard from "@/components/CharacterCard.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import CurrencyMark from "@/components/ui/CurrencyMark.vue";
-import type { CharacterGender } from "@/types";
+
+interface Form {
+  name: string;
+  gender: CharacterGender;
+  tagline: string;
+  user_story: string;
+  system_prompt: string;
+  greeting_message: string;
+  is_public: boolean;
+}
+
+type FieldError = "name" | "system_prompt";
+
+const DRAFT_KEY = "aichat_char_draft_v1";
+const LIMIT = {
+  name: 64,
+  tagline: 160,
+  greeting: 1000,
+  story: 2000,
+  prompt: 4000,
+} as const;
+
+const PROMPT_HINTS: { label: string; text: string }[] = [
+  { label: "Характер", text: "Характер: " },
+  { label: "Манера речи", text: "Манера речи: " },
+  { label: "Отношение ко мне", text: "Отношение к собеседнику: " },
+  { label: "Табу", text: "Никогда не: " },
+  { label: "*Действия*", text: "Описывай действия и эмоции в *звёздочках*." },
+];
 
 const route = useRoute();
 const router = useRouter();
 const userStore = useUserStore();
 const charStore = useCharactersStore();
 const { showToast } = useToast();
+const { haptic } = useTelegram();
 
-const editId = computed(() =>
-  route.name === "character-edit" ? Number(route.params.id) : null,
-);
-const isEditMode = computed(() => editId.value !== null);
+const editId = route.name === "character-edit" ? Number(route.params.id) : null;
+const isEdit = editId !== null;
 
-const formData = ref({
+const blank = (): Form => ({
   name: "",
-  gender: "F" as CharacterGender,
+  gender: "F",
   tagline: "",
   user_story: "",
   system_prompt: "",
   greeting_message: "",
-  avatar: null as string | null,
   is_public: false,
 });
 
-const existingPhotoUrl = ref<string | null>(null);
-const isLoading = ref(false);
-const isFetching = ref(false);
-const isDeleting = ref(false);
-const confirmDelete = ref(false);
-const errorMsg = ref("");
+function readDraft(): Form | null {
+  if (isEdit) return null;
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    return raw ? { ...blank(), ...(JSON.parse(raw) as Partial<Form>) } : null;
+  } catch {
+    return null;
+  }
+}
 
-const previewPhoto = computed(
-  () => formData.value.avatar || existingPhotoUrl.value,
+const draft = readDraft();
+const restoredDraft = ref(
+  Boolean(draft && (draft.name || draft.system_prompt)),
 );
 
+const form = ref<Form>(draft ?? blank());
+const original = ref(JSON.stringify(isEdit ? blank() : blank()));
+const avatar = ref<string | null>(null);
+const photoUrl = ref<string | null>(null);
+
+const isFetching = ref(isEdit);
+const isSaving = ref(false);
+const isPhotoBusy = ref(false);
+const isDeleting = ref(false);
+const confirmDelete = ref(false);
+const errors = ref<Partial<Record<FieldError, string>>>({});
+const errorMsg = ref("");
+
+let done = false;
+let draftTimer: ReturnType<typeof setTimeout> | undefined;
+
+const promptRef = ref<HTMLTextAreaElement | null>(null);
+
+const isDirty = computed(
+  () => avatar.value !== null || JSON.stringify(form.value) !== original.value,
+);
+
+const cantAfford = computed(
+  () =>
+    !isEdit &&
+    Boolean(userStore.currentUser) &&
+    userStore.balance < CREATE_CHARACTER_COST,
+);
+
+const preview = computed<Character>(() => ({
+  id: editId ?? 0,
+  name: form.value.name.trim() || "Имя героя",
+  gender: form.value.gender,
+  tagline:
+    form.value.tagline.trim() || "Короткая фраза, которая зацепит в ленте",
+  user_story: "",
+  photo: avatar.value ?? photoUrl.value,
+  author_id: userStore.currentUser?.id ?? null,
+  author_name: userStore.currentUser?.username ?? null,
+  likes_count: 0,
+  is_favorite: false,
+  greeting_message: null,
+  chat_id: null,
+  moderation_status: form.value.is_public ? "pending" : "private",
+}));
+
 onMounted(async () => {
-  if (!isEditMode.value || !editId.value) return;
-
-  isFetching.value = true;
+  if (!isEdit || editId === null) return;
   try {
-    if (!userStore.currentUser) await userStore.fetchUser();
-    let char = charStore.getCachedCharacter(editId.value);
-    if (!char || char.system_prompt === undefined) {
-      char = await getCharacterById(editId.value);
-      charStore.cacheCharacter(char);
+    await userStore.bootstrap();
+    let c = charStore.getCachedCharacter(editId);
+    if (!c || c.system_prompt === undefined) {
+      c = await getCharacterById(editId);
+      charStore.cacheCharacter(c);
     }
-
-    if (char.author_id !== userStore.currentUser?.id) {
+    if (c.author_id !== userStore.currentUser?.id) {
       showToast("Можно редактировать только своих персонажей", "error");
-      router.replace({
-        name: "character-detail",
-        params: { id: editId.value },
-      });
+      done = true;
+      router.replace({ name: "character-detail", params: { id: editId } });
       return;
     }
-
-    formData.value = {
-      name: char.name || "",
-      gender: char.gender || "F",
-      tagline: char.tagline || "",
-      user_story: char.user_story || "",
-      system_prompt: char.system_prompt || "",
-      greeting_message: char.greeting_message || "",
-      avatar: null,
-      is_public: Boolean(char.is_public),
+    form.value = {
+      name: c.name || "",
+      gender: c.gender || "F",
+      tagline: c.tagline || "",
+      user_story: c.user_story || "",
+      system_prompt: c.system_prompt || "",
+      greeting_message: c.greeting_message || "",
+      is_public: Boolean(c.is_public),
     };
-    existingPhotoUrl.value = char.photo;
+    original.value = JSON.stringify(form.value);
+    photoUrl.value = c.photo;
   } catch {
-    showToast("Не удалось загрузить данные персонажа", "error");
-    router.back();
+    showToast("Не удалось загрузить персонажа", "error");
+    done = true;
+    goBack(router);
   } finally {
     isFetching.value = false;
   }
 });
 
-const onFileChange = async (e: Event) => {
-  const file = (e.target as HTMLInputElement).files?.[0];
-  if (!file) return;
+function writeDraft() {
+  if (isEdit || done) return;
   try {
-    formData.value.avatar = await compressAvatarImage(file, 640, 0.82);
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(form.value));
+  } catch {}
+}
+
+function clearDraft() {
+  clearTimeout(draftTimer);
+  try {
+    localStorage.removeItem(DRAFT_KEY);
+  } catch {}
+}
+
+if (!isEdit) {
+  watch(
+    form,
+    () => {
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(writeDraft, 600);
+    },
+    { deep: true },
+  );
+}
+
+onBeforeUnmount(() => {
+  clearTimeout(draftTimer);
+  if (isDirty.value) writeDraft();
+});
+
+function resetDraft() {
+  clearDraft();
+  form.value = blank();
+  restoredDraft.value = false;
+}
+
+onBeforeRouteLeave(() => {
+  if (!isEdit || done || !isDirty.value) return true;
+  return window.confirm("Изменения не сохранены. Выйти без сохранения?");
+});
+
+watch(
+  () => [form.value.name, form.value.system_prompt],
+  () => {
+    if (errors.value.name || errors.value.system_prompt) errors.value = {};
+  },
+);
+
+async function onPhoto(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  isPhotoBusy.value = true;
+  try {
+    avatar.value = await compressAvatarImage(file, 640, 0.82);
   } catch {
     showToast("Не удалось обработать изображение", "error");
+  } finally {
+    isPhotoBusy.value = false;
   }
-};
+}
 
-const submit = async () => {
-  if (!formData.value.name.trim()) {
-    errorMsg.value = "Укажите имя персонажа";
-    return;
-  }
-  if (!isEditMode.value && !formData.value.system_prompt.trim()) {
-    errorMsg.value = "Опишите характер (системный промпт)";
-    return;
-  }
+function focusPromptEnd() {
+  nextTick(() => {
+    const el = promptRef.value;
+    if (!el) return;
+    el.focus();
+    const n = el.value.length;
+    el.setSelectionRange(n, n);
+  });
+}
 
-  isLoading.value = true;
+function insertHint(text: string) {
+  const p = form.value.system_prompt;
+  const sep = !p || p.endsWith("\n") ? "" : "\n";
+  form.value.system_prompt = `${p}${sep}${text}`.slice(0, LIMIT.prompt);
+  focusPromptEnd();
+}
+
+function fillTemplate() {
+  const name = form.value.name.trim() || "персонаж";
+  form.value.system_prompt = [
+    `Ты — ${name}.`,
+    "Характер: ",
+    "Манера речи: ",
+    "Отношение к собеседнику: ",
+    "Описывай действия и эмоции в *звёздочках*.",
+  ].join("\n");
+  focusPromptEnd();
+}
+
+function validate(): boolean {
+  const next: Partial<Record<FieldError, string>> = {};
+  if (!form.value.name.trim()) next.name = "Дайте герою имя";
+  if (form.value.system_prompt.trim().length < 10)
+    next.system_prompt = "Опишите характер хотя бы парой фраз";
+  errors.value = next;
+  if (Object.keys(next).length) {
+    haptic("error");
+    return false;
+  }
+  return true;
+}
+
+async function submit() {
   errorMsg.value = "";
+  if (!validate()) return;
+  if (cantAfford.value) {
+    errorMsg.value = `Нужно ${CREATE_CHARACTER_COST} кристаллов`;
+    haptic("warning");
+    return;
+  }
 
+  const payload = {
+    name: form.value.name.trim(),
+    gender: form.value.gender,
+    tagline: form.value.tagline.trim(),
+    user_story: form.value.user_story.trim(),
+    system_prompt: form.value.system_prompt.trim(),
+    greeting_message: form.value.greeting_message.trim(),
+    is_public: form.value.is_public,
+  };
+
+  isSaving.value = true;
   try {
-    if (isEditMode.value && editId.value) {
-      const updated = await updateCharacterApi(editId.value, {
-        name: formData.value.name.trim(),
-        gender: formData.value.gender,
-        tagline: formData.value.tagline.trim(),
-        user_story: formData.value.user_story.trim(),
-        system_prompt: formData.value.system_prompt.trim(),
-        greeting_message: formData.value.greeting_message.trim(),
-        is_public: formData.value.is_public,
-        ...(formData.value.avatar ? { avatar: formData.value.avatar } : {}),
+    if (isEdit && editId !== null) {
+      const updated = await updateCharacterApi(editId, {
+        ...payload,
+        ...(avatar.value ? { avatar: avatar.value } : {}),
       });
-
-      const current = charStore.getCachedCharacter(editId.value);
-      if (current) {
-        charStore.cacheCharacter({ ...current, ...updated });
-      }
-      userStore.isSettingsLoaded = false;
+      const current = charStore.getCachedCharacter(editId);
+      if (current) charStore.cacheCharacter({ ...current, ...updated });
       charStore.invalidateTab("my");
+      done = true;
+      haptic("success");
       showToast("Изменения сохранены", "success");
-      router.replace({
-        name: "character-detail",
-        params: { id: editId.value },
-      });
+      goBack(router, `/character/${editId}`);
     } else {
       const res = await createCharacterApi({
-        ...formData.value,
-        name: formData.value.name.trim(),
-        tagline: formData.value.tagline.trim(),
-        user_story: formData.value.user_story.trim(),
-        system_prompt: formData.value.system_prompt.trim(),
-        greeting_message: formData.value.greeting_message.trim(),
+        ...payload,
+        avatar: avatar.value,
       });
-
-      if (userStore.currentUser) {
+      if (userStore.currentUser)
         userStore.currentUser.balance = res.new_balance;
-      }
-      userStore.isSettingsLoaded = false;
       charStore.invalidateTab("my");
-
+      done = true;
+      clearDraft();
+      haptic("success");
       showToast(
-        formData.value.is_public
-          ? "Персонаж отправлен на модерацию!"
-          : "Приватный персонаж создан!",
+        payload.is_public ? "Герой отправлен на проверку" : "Герой создан",
         "success",
       );
-
       router.replace({ name: "character-detail", params: { id: res.id } });
     }
   } catch (e: unknown) {
     errorMsg.value =
       (e as { response?: { data?: { error?: string } } })?.response?.data
-        ?.error || "Ошибка сохранения";
+        ?.error || "Не удалось сохранить";
+    haptic("error");
   } finally {
-    isLoading.value = false;
+    isSaving.value = false;
   }
-};
+}
 
-const handleDelete = async () => {
-  if (!editId.value || isDeleting.value) return;
+async function onDelete() {
+  if (editId === null || isDeleting.value) return;
   if (!confirmDelete.value) {
     confirmDelete.value = true;
+    haptic("warning");
     return;
   }
-
   isDeleting.value = true;
   try {
-    await deleteCharacterApi(editId.value);
-    charStore.removeCharacterLocally(editId.value);
-    userStore.isSettingsLoaded = false;
+    await deleteCharacterApi(editId);
+    charStore.removeCharacterLocally(editId);
+    charStore.invalidateTab("my");
+    done = true;
     showToast("Персонаж удалён", "info");
     router.replace("/");
   } catch {
@@ -189,505 +357,606 @@ const handleDelete = async () => {
   } finally {
     isDeleting.value = false;
   }
-};
+}
 </script>
 
 <template>
-  <div class="studio-page">
-    <header class="studio-header">
-      <div class="studio-header-inner">
-        <BackButton @click="router.back()" />
-        <h1 class="header-title">
-          {{ isEditMode ? "Редактирование" : "Новый персонаж" }}
-        </h1>
-        <span v-if="!isEditMode" class="cost-pill">
-          <span>100</span>
-          <CurrencyMark :size="13" />
-        </span>
-        <span v-else class="header-spacer"></span>
-      </div>
+  <div class="editor page-in">
+    <header class="bar">
+      <BackButton @click="goBack(router)" />
+      <h1 class="bar-title display">
+        {{ isEdit ? "Редактор" : "Новый герой" }}
+      </h1>
+      <span v-if="!isEdit" class="cost-chip">
+        {{ CREATE_CHARACTER_COST }}
+        <CurrencyMark :size="13" />
+      </span>
+      <span v-else-if="isDirty" class="dirty-chip">Не сохранено</span>
     </header>
 
-    <div v-if="isFetching" class="loading-box">
+    <div v-if="isFetching" class="center">
       <div class="spinner"></div>
     </div>
 
-    <div v-else class="studio-scroll">
-      <div class="studio-body">
-        <div class="avatar-row">
-          <label class="avatar-picker">
-            <img v-if="previewPhoto" :src="previewPhoto" alt="Аватар" />
-            <div v-else class="avatar-empty">
-              <AppIcon name="image" :size="24" />
-              <span>Фото</span>
+    <template v-else>
+      <div class="scroll scroll-y">
+        <div class="layout">
+          <aside class="preview-col">
+            <label class="preview" :class="{ busy: isPhotoBusy }">
+              <input type="file" accept="image/*" hidden @change="onPhoto" />
+              <span class="preview-card">
+                <CharacterCard :character="preview" show-moderation />
+              </span>
+              <span v-if="isPhotoBusy" class="preview-spin">
+                <span class="spinner"></span>
+              </span>
+            </label>
+            <div class="preview-side">
+              <span class="eyebrow">Карточка в ленте</span>
+              <p class="preview-hint">
+                Нажмите на карточку, чтобы выбрать фото. Оно сожмётся на
+                устройстве до лёгкого размера.
+              </p>
+              <label class="btn btn-soft btn-sm photo-btn">
+                <input type="file" accept="image/*" hidden @change="onPhoto" />
+                <AppIcon name="image" :size="15" />
+                {{ preview.photo ? "Сменить фото" : "Загрузить фото" }}
+              </label>
             </div>
-            <span class="avatar-badge">
-              <AppIcon name="edit" :size="12" />
-            </span>
-            <input type="file" accept="image/*" @change="onFileChange" hidden />
-          </label>
-          <p class="avatar-hint">
-            Изображение автоматически оптимизируется до лёгкого размера перед
-            отправкой.
-          </p>
-        </div>
+          </aside>
 
-        <div class="form-group">
-          <label>Пол персонажа</label>
-          <div class="gender-switch">
-            <button
-              type="button"
-              :class="{ active: formData.gender === 'F' }"
-              @click="formData.gender = 'F'"
-            >
-              Девушка
-            </button>
-            <button
-              type="button"
-              :class="{ active: formData.gender === 'M' }"
-              @click="formData.gender = 'M'"
-            >
-              Парень
-            </button>
+          <div class="form">
+            <p v-if="restoredDraft" class="draft">
+              <AppIcon name="info" :size="15" />
+              <span>Восстановлен черновик</span>
+              <button type="button" class="draft-reset" @click="resetDraft">
+                Начать заново
+              </button>
+            </p>
+
+            <section class="sec">
+              <div class="eyebrow">Облик</div>
+
+              <div class="fld">
+                <div class="lbl">
+                  <label for="f-name">Имя</label>
+                  <span class="counter"
+                    >{{ form.name.length }}/{{ LIMIT.name }}</span
+                  >
+                </div>
+                <input
+                  id="f-name"
+                  v-model="form.name"
+                  class="field"
+                  :class="{ invalid: errors.name }"
+                  :maxlength="LIMIT.name"
+                  placeholder="Например, Аврора"
+                  autocomplete="off"
+                />
+                <p v-if="errors.name" class="err">{{ errors.name }}</p>
+              </div>
+
+              <div class="fld">
+                <span class="lbl-text">Пол</span>
+                <div class="segmented">
+                  <button
+                    type="button"
+                    :class="{ 'is-active': form.gender === 'F' }"
+                    @click="form.gender = 'F'"
+                  >
+                    Девушка
+                  </button>
+                  <button
+                    type="button"
+                    :class="{ 'is-active': form.gender === 'M' }"
+                    @click="form.gender = 'M'"
+                  >
+                    Парень
+                  </button>
+                </div>
+              </div>
+
+              <div class="fld">
+                <div class="lbl">
+                  <label for="f-tag">Слоган на карточке</label>
+                  <span class="counter">
+                    {{ form.tagline.length }}/{{ LIMIT.tagline }}
+                  </span>
+                </div>
+                <input
+                  id="f-tag"
+                  v-model="form.tagline"
+                  class="field"
+                  :maxlength="LIMIT.tagline"
+                  placeholder="Хакер с крыши Нео-Токио, который никому не верит"
+                />
+              </div>
+            </section>
+
+            <section class="sec">
+              <div class="eyebrow">Голос и характер</div>
+
+              <div class="fld">
+                <div class="lbl">
+                  <label for="f-prompt">Инструкция для ИИ</label>
+                  <span class="counter">
+                    {{ form.system_prompt.length }}/{{ LIMIT.prompt }}
+                  </span>
+                </div>
+                <p class="help">
+                  Видит только модель. Опишите личность, манеру речи и границы.
+                </p>
+                <textarea
+                  id="f-prompt"
+                  ref="promptRef"
+                  v-model="form.system_prompt"
+                  class="field"
+                  :class="{ invalid: errors.system_prompt }"
+                  rows="6"
+                  :maxlength="LIMIT.prompt"
+                  placeholder="Ты — Аврора. Дерзкая, но заботливая…"
+                ></textarea>
+                <div class="hints no-scrollbar">
+                  <button
+                    v-if="!form.system_prompt.trim()"
+                    type="button"
+                    class="chip accent"
+                    @click="fillTemplate"
+                  >
+                    <AppIcon name="sparkles" :size="14" />
+                    Шаблон
+                  </button>
+                  <button
+                    v-for="h in PROMPT_HINTS"
+                    :key="h.label"
+                    type="button"
+                    class="chip"
+                    @click="insertHint(h.text)"
+                  >
+                    + {{ h.label }}
+                  </button>
+                </div>
+                <p v-if="errors.system_prompt" class="err">
+                  {{ errors.system_prompt }}
+                </p>
+              </div>
+
+              <div class="fld">
+                <div class="lbl">
+                  <label for="f-greet">Первая реплика</label>
+                  <span class="counter">
+                    {{ form.greeting_message.length }}/{{ LIMIT.greeting }}
+                  </span>
+                </div>
+                <p class="help">
+                  С неё начнётся каждый новый диалог и «Сцена дня» в ленте.
+                </p>
+                <textarea
+                  id="f-greet"
+                  v-model="form.greeting_message"
+                  class="field chat-font"
+                  rows="3"
+                  :maxlength="LIMIT.greeting"
+                  placeholder="*отрывается от экрана* Долго же ты шёл…"
+                ></textarea>
+              </div>
+            </section>
+
+            <section class="sec">
+              <div class="eyebrow">История</div>
+              <div class="fld">
+                <div class="lbl">
+                  <label for="f-story">Для страницы персонажа</label>
+                  <span class="counter">
+                    {{ form.user_story.length }}/{{ LIMIT.story }}
+                  </span>
+                </div>
+                <textarea
+                  id="f-story"
+                  v-model="form.user_story"
+                  class="field"
+                  rows="4"
+                  :maxlength="LIMIT.story"
+                  placeholder="Предыстория, атмосфера, завязка — то, что увидят все"
+                ></textarea>
+              </div>
+            </section>
+
+            <section class="sec">
+              <div class="eyebrow">Видимость</div>
+              <div class="vis" role="radiogroup">
+                <button
+                  type="button"
+                  role="radio"
+                  class="vis-opt"
+                  :class="{ 'is-active': !form.is_public }"
+                  :aria-checked="!form.is_public"
+                  @click="form.is_public = false"
+                >
+                  <AppIcon name="lock" :size="19" />
+                  <span class="vis-title">Только я</span>
+                  <span class="vis-sub">Доступен сразу, виден только вам</span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  class="vis-opt"
+                  :class="{ 'is-active': form.is_public }"
+                  :aria-checked="form.is_public"
+                  @click="form.is_public = true"
+                >
+                  <AppIcon name="globe" :size="19" />
+                  <span class="vis-title">В каталог</span>
+                  <span class="vis-sub">Появится в ленте после проверки</span>
+                </button>
+              </div>
+            </section>
+
+            <section v-if="isEdit" class="sec">
+              <button
+                type="button"
+                class="btn btn-danger btn-block"
+                :disabled="isDeleting"
+                @click="onDelete"
+              >
+                <AppIcon name="trash" :size="16" />
+                {{
+                  confirmDelete
+                    ? "Удалить навсегда? Нажмите ещё раз"
+                    : "Удалить персонажа"
+                }}
+              </button>
+            </section>
           </div>
         </div>
-
-        <div class="form-group">
-          <div class="label-row">
-            <label>Имя *</label>
-            <span class="counter">{{ formData.name.length }}/64</span>
-          </div>
-          <input
-            v-model="formData.name"
-            placeholder="Например, Аврора"
-            maxlength="64"
-          />
-        </div>
-
-        <div class="form-group">
-          <div class="label-row">
-            <label>Короткий слоган на карточке</label>
-            <span class="counter">{{ formData.tagline.length }}/160</span>
-          </div>
-          <input
-            v-model="formData.tagline"
-            placeholder="Скрытный хакер с крыши Нео-Токио"
-            maxlength="160"
-          />
-        </div>
-
-        <div class="form-group">
-          <label>История для профиля (видят пользователи)</label>
-          <textarea
-            v-model="formData.user_story"
-            rows="3"
-            placeholder="Предыстория персонажа, атмосфера и завязка..."
-          ></textarea>
-        </div>
-
-        <div class="form-group">
-          <label>
-            Системный промпт (характер, стиль речи, правила)
-            <span v-if="!isEditMode">*</span>
-          </label>
-          <textarea
-            v-model="formData.system_prompt"
-            rows="4"
-            placeholder="Ты Аврора. Говоришь дерзко и загадочно, используешь *действия* в звёздочках..."
-          ></textarea>
-        </div>
-
-        <div class="form-group">
-          <label>Приветственное сообщение</label>
-          <textarea
-            v-model="formData.greeting_message"
-            rows="2"
-            placeholder="Давно ждала, когда ты выйдешь на связь..."
-          ></textarea>
-        </div>
-
-        <label class="visibility-card">
-          <div class="visibility-info">
-            <span class="visibility-title">Опубликовать в общий каталог</span>
-            <span class="visibility-hint">
-              {{
-                formData.is_public
-                  ? "Пройдёт модерацию и появится на витрине."
-                  : "Персонаж останется приватным и виден только вам."
-              }}
-            </span>
-          </div>
-          <span class="checkbox-wrapper">
-            <input
-              v-model="formData.is_public"
-              type="checkbox"
-              class="checkbox-input"
-            />
-            <span class="checkbox-slider"></span>
-          </span>
-        </label>
-
-        <p v-if="errorMsg" class="error-text">{{ errorMsg }}</p>
-
-        <button
-          type="button"
-          class="btn-submit"
-          :disabled="isLoading"
-          @click="submit"
-        >
-          <template v-if="isLoading">Сохранение...</template>
-          <template v-else-if="isEditMode">Сохранить изменения</template>
-          <template v-else>
-            <span>Создать персонажа · 100</span>
-            <CurrencyMark :size="15" />
-          </template>
-        </button>
-
-        <button
-          v-if="isEditMode"
-          type="button"
-          class="btn-delete"
-          :disabled="isDeleting"
-          @click="handleDelete"
-        >
-          <AppIcon name="trash" :size="15" />
-          <span>
-            {{
-              confirmDelete
-                ? "Нажмите ещё раз для подтверждения удаления"
-                : "Удалить персонажа"
-            }}
-          </span>
-        </button>
       </div>
-    </div>
+
+      <footer class="cta">
+        <div class="cta-inner">
+          <p v-if="errorMsg" class="cta-err">
+            {{ errorMsg }}
+            <button
+              v-if="cantAfford"
+              type="button"
+              class="cta-link"
+              @click="router.push({ name: 'wallet' })"
+            >
+              Пополнить
+            </button>
+          </p>
+          <button
+            type="button"
+            class="btn btn-primary btn-lg btn-block"
+            :disabled="isSaving || (isEdit && !isDirty)"
+            @click="submit"
+          >
+            <span v-if="isSaving" class="spinner"></span>
+            <template v-else-if="isEdit">Сохранить изменения</template>
+            <template v-else>
+              Создать за {{ CREATE_CHARACTER_COST }}
+              <CurrencyMark :size="17" />
+            </template>
+          </button>
+        </div>
+      </footer>
+    </template>
   </div>
 </template>
 
 <style scoped>
-.studio-page {
+.editor {
   position: relative;
-  z-index: 1;
-  height: 100vh;
-  height: 100dvh;
-  width: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-.studio-header {
+.bar {
   flex-shrink: 0;
-  padding-top: env(safe-area-inset-top);
-  background: var(--bg-chrome);
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.studio-header-inner {
-  height: var(--header-height);
-  max-width: 720px;
-  margin: 0 auto;
-  padding: 0 16px;
+  height: calc(var(--header-h) + var(--safe-top));
+  padding: var(--safe-top) 16px 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 10px;
+  max-width: 1040px;
+  width: 100%;
+  margin: 0 auto;
 }
 
-.header-title {
-  font-size: 16px;
-  font-weight: 800;
+.bar-title {
+  flex: 1;
+  font-size: 24px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.header-spacer {
-  width: 36px;
-}
-
-.cost-pill {
+.cost-chip,
+.dirty-chip {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 11px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 13px;
+  gap: 5px;
+  border-radius: var(--r-pill);
+  font-size: 12.5px;
   font-weight: 800;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  padding: 5px 10px;
-  border-radius: var(--radius-pill);
 }
 
-.studio-scroll {
+.cost-chip {
+  background: var(--c-s2);
+  border: 1px solid var(--c-line);
+}
+
+.dirty-chip {
+  background: var(--c-warn-soft);
+  color: var(--c-warn);
+}
+
+.center {
   flex: 1;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  padding: 18px 16px calc(32px + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.studio-body {
-  max-width: 680px;
+.scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 8px 16px 132px;
+}
+
+.layout {
+  max-width: 1040px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 22px;
 }
 
-.avatar-row {
+.preview-col {
   display: flex;
-  align-items: center;
   gap: 14px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  padding: 12px;
+  align-items: stretch;
 }
 
-.avatar-picker {
+.preview {
   position: relative;
-  width: 82px;
-  height: 82px;
-  border-radius: var(--radius-lg);
-  background: var(--bg-surface);
-  border: 1.5px dashed var(--accent-primary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  cursor: pointer;
+  width: 138px;
   flex-shrink: 0;
+  aspect-ratio: 1 / 1.38;
+  cursor: pointer;
 }
 
-.avatar-picker img {
+.preview-card {
+  display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  pointer-events: none;
+  border-radius: var(--r-lg);
+  box-shadow: 0 0 0 1px var(--c-line-strong);
 }
 
-.avatar-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.avatar-badge {
+.preview-spin {
   position: absolute;
-  right: 5px;
-  bottom: 5px;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--bg-chrome);
-  border: 1px solid var(--border-strong);
-  color: var(--text-primary);
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  border-radius: var(--r-lg);
+  background: rgba(10, 10, 8, 0.55);
 }
 
-.avatar-hint {
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--text-secondary);
-}
-
-.form-group {
+.preview-side {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-
-.label-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.form-group label {
-  font-size: 12px;
-  color: var(--text-secondary);
-  font-weight: 700;
-}
-
-.counter {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.form-group input,
-.form-group textarea {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  color: var(--text-primary);
-  font-size: 16px;
-  outline: none;
-  resize: vertical;
-  font-family: inherit;
-}
-
-.form-group input:focus,
-.form-group textarea:focus {
-  border-color: var(--accent-primary);
-}
-
-.gender-switch {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  justify-content: center;
+  align-items: flex-start;
   gap: 8px;
 }
 
-.gender-switch button {
-  padding: 11px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  color: var(--text-secondary);
-  font-size: 14px;
-  font-weight: 700;
+.preview-hint {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--c-text-2);
+}
+
+.photo-btn {
   cursor: pointer;
 }
 
-.gender-switch button.active {
-  background: var(--accent-gradient);
-  border-color: transparent;
-  color: var(--text-on-accent);
-}
-
-.visibility-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 14px;
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  cursor: pointer;
-}
-
-.visibility-info {
+.form {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 26px;
 }
 
-.visibility-title {
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.visibility-hint {
-  font-size: 12px;
-  line-height: 1.35;
-  color: var(--text-secondary);
-}
-
-.checkbox-wrapper {
-  position: relative;
-  width: 48px;
-  height: 28px;
-  flex-shrink: 0;
-}
-
-.checkbox-input {
-  opacity: 0;
-  width: 0;
-  height: 0;
-  position: absolute;
-}
-
-.checkbox-slider {
-  position: absolute;
-  inset: 0;
-  background: var(--border-strong);
-  border-radius: var(--radius-pill);
-  transition: background-color 0.2s ease;
-}
-
-.checkbox-slider::before {
-  content: "";
-  position: absolute;
-  width: 22px;
-  height: 22px;
-  left: 3px;
-  top: 3px;
-  border-radius: 50%;
-  background: #fff;
-  transition: transform 0.2s ease;
-}
-
-.checkbox-input:checked + .checkbox-slider {
-  background: var(--accent-primary);
-}
-
-.checkbox-input:checked + .checkbox-slider::before {
-  transform: translateX(20px);
-}
-
-.btn-submit {
+.draft {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  background: var(--accent-gradient);
-  color: var(--text-on-accent);
-  border: none;
-  padding: 15px;
-  border-radius: var(--radius-lg);
-  font-size: 15.5px;
-  font-weight: 800;
-  cursor: pointer;
-  box-shadow: 0 8px 20px var(--accent-glow);
-}
-
-.btn-submit:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.btn-delete {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 13px;
-  border-radius: var(--radius-lg);
-  border: 1px solid rgba(239, 68, 68, 0.35);
-  background: rgba(239, 68, 68, 0.1);
-  color: var(--danger);
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.error-text {
-  color: var(--danger);
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--c-accent-soft);
   font-size: 13px;
-  text-align: center;
   font-weight: 600;
 }
 
-.loading-box {
-  flex: 1;
+.draft-reset {
+  margin-left: auto;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--c-text-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.sec {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.fld {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.lbl {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lbl label,
+.lbl-text {
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.help {
+  margin-top: -3px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--c-text-3);
+}
+
+.field.invalid {
+  border-color: var(--c-danger);
+}
+
+.chat-font {
+  font-family: var(--chat-font);
+}
+
+.err {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--c-danger);
+}
+
+.hints {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  margin: 0 -16px;
+  padding: 0 16px;
+}
+
+.chip.accent {
+  color: var(--c-accent-ink);
+  background: var(--c-accent);
+  border-color: transparent;
+}
+
+.vis {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.vis-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 14px;
+  border-radius: var(--r-md);
+  background: var(--c-s1);
+  border: 1.5px solid var(--c-line);
+  color: var(--c-text-2);
+  text-align: left;
+  transition:
+    border-color var(--t-base),
+    color var(--t-base);
+}
+
+.vis-opt.is-active {
+  border-color: var(--c-accent);
+  color: var(--c-text);
+}
+
+.vis-title {
+  margin-top: 4px;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--c-text);
+}
+
+.vis-sub {
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.cta {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 24px 16px calc(14px + var(--safe-bottom));
+  background: linear-gradient(180deg, transparent 0%, var(--c-bg) 34%);
+  pointer-events: none;
+}
+
+.cta-inner {
+  max-width: 560px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.cta-err {
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--c-danger);
 }
 
-.spinner {
-  width: 28px;
-  height: 28px;
-  border: 3px solid var(--border-strong);
-  border-top-color: var(--accent-primary);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+.cta-link {
+  color: var(--c-accent);
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
+@media (min-width: 860px) {
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 280px;
+    align-items: start;
+    gap: 40px;
+  }
+
+  .preview-col {
+    order: 2;
+    position: sticky;
+    top: 8px;
+    flex-direction: column;
+  }
+
+  .preview {
+    width: 100%;
+  }
+
+  .cta-inner {
+    max-width: 1040px;
+    align-items: flex-end;
+  }
+
+  .cta-inner .btn {
+    width: 320px;
   }
 }
 </style>

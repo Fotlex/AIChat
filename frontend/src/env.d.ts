@@ -1,5 +1,7 @@
-declare module "virtual:icons/*" {
-  import type { FunctionalComponent, SVGAttributes } from "vue";
-  const component: FunctionalComponent<SVGAttributes>;
-  export default component;
+interface ImportMetaEnv {
+  readonly VITE_TELEGRAM_BOT_LINK?: string;
+}
+
+interface ImportMeta {
+  readonly env: ImportMetaEnv;
 }

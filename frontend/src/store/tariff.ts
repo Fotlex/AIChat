@@ -1,57 +1,78 @@
 import { defineStore } from "pinia";
-import { ref } from "vue";
+import { ref, shallowRef } from "vue";
 import type { ActiveDiscount, Tariff } from "@/types";
 import { getTariffs, type TariffProvider } from "@/api";
 import { useTelegram } from "@/composables/useTelegram";
 
-const TARIFF_TTL_MS = 60_000;
+const TARIFF_TTL_MS = 5 * 60_000;
 
 export const useTariffStore = defineStore("tariffs", () => {
-  const tariffs = ref<Tariff[]>([]);
+  const tariffs = shallowRef<Tariff[]>([]);
   const activeDiscount = ref<ActiveDiscount | null>(null);
   const isLoading = ref(false);
-  const loadedProvider = ref<TariffProvider | null>(null);
-  const loadedAt = ref(0);
+  const loadError = ref(false);
 
+  let loadedProvider: TariffProvider | null = null;
+  let loadedAt = 0;
   let loadPromise: Promise<void> | null = null;
 
-  async function loadTariffs(force = false): Promise<void> {
-    const { isTelegramMiniApp } = useTelegram();
-    const provider: TariffProvider = isTelegramMiniApp
-      ? "telegram_stars"
-      : "yookassa";
+  const provider = (): TariffProvider =>
+    useTelegram().isTelegramMiniApp ? "telegram_stars" : "yookassa";
 
-    const isFresh =
+  function loadTariffs(force = false): Promise<void> {
+    const p = provider();
+    const fresh =
       tariffs.value.length > 0 &&
-      loadedProvider.value === provider &&
-      Date.now() - loadedAt.value < TARIFF_TTL_MS;
+      loadedProvider === p &&
+      Date.now() - loadedAt < TARIFF_TTL_MS;
 
-    if (isFresh && !force) return;
+    if (fresh && !force) return Promise.resolve();
     if (loadPromise) return loadPromise;
 
-    const hasExisting =
-      tariffs.value.length > 0 && loadedProvider.value === provider;
-    if (!hasExisting) {
-      isLoading.value = true;
-    }
+    if (!tariffs.value.length) isLoading.value = true;
+    loadError.value = false;
 
     loadPromise = (async () => {
       try {
-        const data = await getTariffs(provider);
+        const data = await getTariffs(p);
         tariffs.value = data.items;
         activeDiscount.value = data.active_discount;
-        loadedProvider.value = provider;
-        loadedAt.value = Date.now();
-      } catch (e) {
-        console.error("Ошибка загрузки тарифов", e);
+        loadedProvider = p;
+        loadedAt = Date.now();
+      } catch {
+        loadError.value = true;
       } finally {
         isLoading.value = false;
         loadPromise = null;
       }
     })();
-
     return loadPromise;
   }
 
-  return { tariffs, activeDiscount, isLoading, loadTariffs };
+  /** Discount from promo code → prices updated locally; server re-validates on payment. */
+  function applyDiscountLocally(d: ActiveDiscount) {
+    activeDiscount.value = d;
+    tariffs.value = tariffs.value.map((t) => {
+      const base = t.original_cost ?? t.cost;
+      const cost = Math.max(
+        1,
+        Math.round((base * (100 - d.discount_percent)) / 100),
+      );
+      return {
+        ...t,
+        cost,
+        original_cost: cost < base ? base : undefined,
+        discount_percent: d.discount_percent,
+      };
+    });
+  }
+
+  return {
+    tariffs,
+    activeDiscount,
+    isLoading,
+    loadError,
+    loadTariffs,
+    applyDiscountLocally,
+  };
 });

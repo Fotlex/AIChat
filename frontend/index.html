@@ -1,12 +1,39 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-theme="ink">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover"
     />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0c0d0b" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #0c0d0b;
+      }
+    </style>
+    <script>
+      (function () {
+        try {
+          var p = JSON.parse(localStorage.getItem("aichat_prefs_v3") || "{}");
+          var bg = {
+            ink: "#0c0d0b",
+            lagoon: "#081113",
+            rose: "#120a0e",
+            ember: "#110d08",
+            paper: "#f4f2ec",
+          };
+          if (p.theme && bg[p.theme]) {
+            document.documentElement.setAttribute("data-theme", p.theme);
+            document.documentElement.style.background = bg[p.theme];
+          }
+        } catch (e) {}
+      })();
+    </script>
     <script src="/telegram-web-app.js"></script>
     <title>AIChat</title>
   </head>

@@ -1,359 +1,410 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted, watch } from "vue";
+import {
+  computed,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import { useVirtualizer } from "@tanstack/vue-virtual";
+import { useRouter } from "vue-router";
 import { useCharactersStore, type GridSlot } from "@/store/characters";
 import { useUserStore } from "@/store/user";
+import { TAB_RESELECT_EVENT } from "@/router/navigation";
 import CharacterCard from "./CharacterCard.vue";
 import CatalogToolbar from "./CatalogToolbar.vue";
-import SpotlightDeck from "./SpotlightDeck.vue";
+import FeaturedStage from "./FeaturedStage.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import CurrencyMark from "@/components/ui/CurrencyMark.vue";
-import { useRouter } from "vue-router";
+
+const GAP = 12;
+const CARD_RATIO = 1.38;
+const CREATE_COST = 100;
+const SKELETONS = 6;
 
 const store = useCharactersStore();
 const userStore = useUserStore();
 const router = useRouter();
-const parentRef = ref<HTMLElement | null>(null);
-const columnsCount = ref(2);
 
-let resizeObserver: ResizeObserver | null = null;
+const scrollRef = ref<HTMLElement | null>(null);
+const headRef = ref<HTMLElement | null>(null);
+const listRef = ref<HTMLElement | null>(null);
 
-const updateColumns = (width: number) => {
-  if (width >= 940) columnsCount.value = 4;
-  else if (width >= 580) columnsCount.value = 3;
-  else columnsCount.value = 2;
-};
+const columns = ref(2);
+const rowHeight = ref(250);
+const scrollMargin = ref(0);
 
-const listKey = computed(
-  () =>
-    `${store.activeTab}-${store.activeGender}-${store.activeSort}-${store.myStatusFilter}-${store.searchQuery}-${columnsCount.value}`,
-);
+const stagger = computed(() => Math.round((rowHeight.value - GAP) * 0.16));
 
-const rows = computed<(GridSlot | null)[][]>(() => {
-  const cols = columnsCount.value;
+function relayout() {
+  const list = listRef.value;
+  if (!list) return;
+  const width = list.clientWidth;
+  if (!width) return;
+  const cols = width >= 1040 ? 5 : width >= 780 ? 4 : width >= 540 ? 3 : 2;
+  const colWidth = (width - GAP * (cols - 1)) / cols;
+  columns.value = cols;
+  rowHeight.value = Math.round(colWidth * CARD_RATIO) + GAP;
+  scrollMargin.value = list.offsetTop;
+}
+
+let ro: ResizeObserver | null = null;
+
+onMounted(() => {
+  relayout();
+  ro = new ResizeObserver(relayout);
+  if (scrollRef.value) ro.observe(scrollRef.value);
+  if (headRef.value) ro.observe(headRef.value);
+});
+
+const rows = computed<GridSlot[][]>(() => {
+  const cols = columns.value;
   const slots = store.gridSlots;
-  const result: (GridSlot | null)[][] = [];
+  const result: GridSlot[][] = [];
   for (let i = 0; i < slots.length; i += cols) {
-    const row: (GridSlot | null)[] = [];
-    for (let c = 0; c < cols; c++) {
-      row.push(slots[i + c] ?? null);
-    }
-    result.push(row);
+    result.push(slots.slice(i, i + cols));
   }
   return result;
 });
 
-onMounted(() => {
-  store.checkAndLoad();
-  if (parentRef.value) {
-    updateColumns(parentRef.value.clientWidth);
-    resizeObserver = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
-      if (w) updateColumns(w);
-    });
-    resizeObserver.observe(parentRef.value);
-  }
-});
-
-onUnmounted(() => {
-  resizeObserver?.disconnect();
-});
-
-const rowVirtualizer = useVirtualizer(
+const virtualizer = useVirtualizer(
   computed(() => ({
     count: rows.value.length,
-    getScrollElement: () => parentRef.value,
-    estimateSize: () => 256,
-    overscan: 3,
+    getScrollElement: () => scrollRef.value,
+    estimateSize: () => rowHeight.value,
+    overscan: 2,
+    scrollMargin: scrollMargin.value,
   })),
 );
 
-const virtualRows = computed(() => rowVirtualizer.value.getVirtualItems());
-const totalSize = computed(() => rowVirtualizer.value.getTotalSize());
+watch([rowHeight, columns], () => virtualizer.value.measure());
 
-const handleSelect = (id: number) => {
-  router.push({ name: "character-detail", params: { id } });
-};
+const virtualRows = computed(() => virtualizer.value.getVirtualItems());
+const totalSize = computed(() => virtualizer.value.getTotalSize());
 
-const handleEdit = (id: number) => {
-  router.push({ name: "character-edit", params: { id } });
-};
+watch(virtualRows, (items) => {
+  const last = items[items.length - 1];
+  if (last && last.index >= rows.value.length - 3) {
+    store.fetchCharacters(false);
+  }
+});
 
-const openCreate = () => {
-  router.push({ name: "create" });
-};
+const listKey = computed(
+  () =>
+    `${store.activeTab}-${store.activeGender}-${store.activeSort}-${store.myStatusFilter}`,
+);
 
-const openChat = (id: number) => {
-  router.push({ name: "chat", params: { id } });
-};
+watch(listKey, () => {
+  if (scrollRef.value) scrollRef.value.scrollTop = 0;
+});
+
+const showSkeleton = computed(
+  () => !store.currentList.isLoaded && store.filteredItems.length === 0,
+);
+
+const showEmpty = computed(
+  () =>
+    store.currentList.isLoaded &&
+    store.activeTab !== "my" &&
+    store.filteredItems.length === 0,
+);
 
 const isOwner = (authorId: number | null) =>
   Boolean(userStore.currentUser?.id && authorId === userStore.currentUser.id);
 
-watch(listKey, () => {
-  if (parentRef.value) {
-    parentRef.value.scrollTop = 0;
+const slotKey = (slot: GridSlot) =>
+  slot.kind === "create" ? "create" : slot.character.id;
+
+const slotSig = (slot: GridSlot) =>
+  slot.kind === "create"
+    ? "create"
+    : `${slot.character.id}:${slot.character.is_favorite}:${slot.character.likes_count}:${slot.character.photo}:${slot.character.name}:${slot.character.moderation_status}`;
+
+const openDetail = (id: number) =>
+  router.push({ name: "character-detail", params: { id } });
+const openEdit = (id: number) =>
+  router.push({ name: "character-edit", params: { id } });
+const openChat = (id: number) => router.push({ name: "chat", params: { id } });
+const openCreate = () => router.push({ name: "create" });
+
+const onReselect = (e: Event) => {
+  if ((e as CustomEvent<string>).detail === "characters") {
+    scrollRef.value?.scrollTo({ top: 0, behavior: "smooth" });
   }
+};
+
+onActivated(() => {
+  window.addEventListener(TAB_RESELECT_EVENT, onReselect);
+  store.checkAndLoad();
+  relayout();
 });
 
-watch(
-  () => rowVirtualizer.value.getVirtualItems(),
-  (virtualItems) => {
-    if (!virtualItems.length) return;
-    const lastItem = virtualItems[virtualItems.length - 1];
-    if (lastItem && lastItem.index >= rows.value.length - 4) {
-      store.fetchCharacters(false);
-    }
-  },
-);
+onDeactivated(() => {
+  window.removeEventListener(TAB_RESELECT_EVENT, onReselect);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener(TAB_RESELECT_EVENT, onReselect);
+  ro?.disconnect();
+});
 </script>
 
 <template>
-  <div ref="parentRef" class="virtual-scroll-container">
-    <CatalogToolbar />
-
-    <SpotlightDeck
-      v-if="store.activeFeaturedList.length > 0"
-      :items="store.activeFeaturedList"
-      @select="handleSelect"
-      @chat="openChat"
-    />
-
-    <div
-      v-if="store.currentList.error && store.filteredItems.length === 0"
-      class="state-box"
-    >
-      <p>{{ store.currentList.error }}</p>
-      <button
-        type="button"
-        class="retry-btn"
-        @click="store.fetchCharacters(true)"
-      >
-        Повторить
-      </button>
+  <div ref="scrollRef" class="catalog scroll-y">
+    <div ref="headRef" class="frame head">
+      <CatalogToolbar />
+      <FeaturedStage
+        v-if="store.activeFeaturedList.length > 0"
+        :items="store.activeFeaturedList"
+        @select="openDetail"
+        @chat="openChat"
+      />
     </div>
 
-    <div
-      v-else-if="
-        store.currentList.isLoaded &&
-        store.activeTab !== 'my' &&
-        store.filteredItems.length === 0
-      "
-      class="state-box"
-    >
-      <p v-if="store.searchQuery.trim()">
-        Никого не найдено по запросу «{{ store.searchQuery }}»
-      </p>
-      <p v-else-if="store.activeTab === 'favorites'">
-        В избранном пока пусто — нажмите на сердце на карточке персонажа
-      </p>
-      <p v-else>Персонажи по выбранному фильтру не найдены</p>
-    </div>
+    <div ref="listRef" class="frame">
+      <div v-if="showSkeleton" class="skeleton-grid">
+        <div
+          v-for="n in SKELETONS"
+          :key="n"
+          class="skeleton"
+          :class="{ shifted: n % 2 === 0 }"
+        ></div>
+      </div>
 
-    <div
-      v-else
-      :key="listKey"
-      class="virtual-sizer"
-      :style="{ height: `${totalSize}px` }"
-    >
       <div
-        v-for="virtualRow in virtualRows"
-        :key="virtualRow.key.toString()"
-        class="virtual-row"
+        v-else-if="store.currentList.error && store.filteredItems.length === 0"
+        class="state"
+      >
+        <p>{{ store.currentList.error }}</p>
+        <button
+          type="button"
+          class="btn btn-soft btn-sm"
+          @click="store.fetchCharacters(true)"
+        >
+          <AppIcon name="refresh" :size="15" />
+          Повторить
+        </button>
+      </div>
+
+      <div v-else-if="showEmpty" class="state">
+        <AppIcon
+          :name="store.activeTab === 'favorites' ? 'heart' : 'search'"
+          :size="28"
+          class="state-ico"
+        />
+        <p v-if="store.searchQuery.trim()">
+          Никого не нашлось по запросу «{{ store.searchQuery }}»
+        </p>
+        <p v-else-if="store.activeTab === 'favorites'">
+          Здесь появятся персонажи, которых вы отметите сердцем
+        </p>
+        <p v-else>По этому фильтру пока пусто</p>
+      </div>
+
+      <div
+        v-else
+        class="sizer"
         :style="{
-          height: `${virtualRow.size}px`,
-          transform: `translate3d(0, ${virtualRow.start}px, 0)`,
+          height: `${totalSize + stagger}px`,
+          '--stagger': `${stagger}px`,
         }"
       >
         <div
-          class="row-cols"
+          v-for="row in virtualRows"
+          :key="String(row.key)"
+          class="vrow"
           :style="{
-            gridTemplateColumns: `repeat(${columnsCount}, minmax(0, 1fr))`,
+            height: `${rowHeight}px`,
+            transform: `translate3d(0, ${row.start - scrollMargin}px, 0)`,
+            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
           }"
         >
-          <template
-            v-for="(slot, colIdx) in rows[virtualRow.index] ?? []"
-            :key="colIdx"
+          <div
+            v-for="(slot, ci) in rows[row.index] ?? []"
+            :key="slotKey(slot)"
+            v-memo="[slotSig(slot), ci, store.activeTab]"
+            class="cell"
+            :class="{ shifted: ci % 2 === 1 }"
           >
-            <div
-              v-if="slot?.kind === 'create'"
-              role="button"
-              tabindex="0"
-              class="row-item create-card"
+            <button
+              v-if="slot.kind === 'create'"
+              type="button"
+              class="create-card"
               @click="openCreate"
-              @keydown.enter.prevent="openCreate"
             >
-              <div class="create-card-inner">
-                <div class="create-plus" aria-hidden="true">
-                  <AppIcon name="plus" :size="22" />
-                </div>
-                <div class="create-title">Создать героя</div>
-                <div class="create-cost">
-                  <span>100</span>
-                  <CurrencyMark :size="12" />
-                </div>
-              </div>
-            </div>
+              <span class="create-orb">
+                <AppIcon name="wand" :size="22" :stroke="2" />
+              </span>
+              <span class="create-title display">Новый герой</span>
+              <span class="create-cost">
+                {{ CREATE_COST }}
+                <CurrencyMark :size="13" />
+              </span>
+            </button>
 
             <CharacterCard
               v-else
-              class="row-item"
-              :character="slot?.kind === 'character' ? slot.character : null"
+              :character="slot.character"
+              :eager="row.index === 0"
               :show-moderation="store.activeTab === 'my'"
               :can-edit="
-                slot?.kind === 'character' &&
-                (store.activeTab === 'my' || isOwner(slot.character.author_id))
+                store.activeTab === 'my' || isOwner(slot.character.author_id)
               "
-              @select="handleSelect"
+              @select="openDetail"
               @like="store.toggleLike"
-              @edit="handleEdit"
+              @edit="openEdit"
             />
-          </template>
+          </div>
         </div>
       </div>
-    </div>
 
-    <div v-if="store.currentList.isLoading" class="bottom-loader">
-      <div class="spinner"></div>
+      <div
+        v-if="store.currentList.isLoading && store.filteredItems.length > 0"
+        class="more-loader"
+      >
+        <div class="spinner"></div>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.virtual-scroll-container {
+.catalog {
+  position: relative;
   height: 100%;
   width: 100%;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  padding: 0 14px 16px;
-  -webkit-overflow-scrolling: touch;
+  padding: 0 16px var(--dock-space, 24px);
 }
 
-.virtual-sizer {
+.frame {
   width: 100%;
-  position: relative;
+  max-width: var(--content-max);
+  margin: 0 auto;
 }
 
-.virtual-row {
+.head {
+  position: relative;
+  z-index: 10;
+}
+
+.sizer {
+  position: relative;
+  width: 100%;
+}
+
+.vrow {
   position: absolute;
   top: 0;
   left: 0;
   width: 100%;
+  display: grid;
+  gap: 12px;
   padding-bottom: 12px;
 }
 
-.row-cols {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr);
-  gap: 12px;
-  height: 100%;
-  width: 100%;
-}
-
-.row-item {
-  width: 100%;
-  height: 100%;
+.cell {
   min-width: 0;
   min-height: 0;
 }
 
+.cell.shifted {
+  transform: translate3d(0, var(--stagger), 0);
+}
+
 .create-card {
-  border-radius: var(--radius-lg);
-  border: 1.5px dashed var(--accent-primary);
-  background: var(--accent-soft);
-  color: var(--text-primary);
-  cursor: pointer;
-  overflow: hidden;
-  contain: layout paint;
-  transition: transform 0.14s ease;
-}
-
-.create-card:active {
-  transform: scale(0.98);
-}
-
-.create-card-inner {
   width: 100%;
   height: 100%;
-  padding: 16px;
+  border-radius: var(--r-lg);
+  border: 1.5px dashed var(--c-accent-line);
+  background: var(--c-accent-soft);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 9px;
+  gap: 10px;
+  color: var(--c-text);
+  transition: transform var(--t-fast) var(--ease-out);
 }
 
-.create-plus {
-  width: 46px;
-  height: 46px;
-  border-radius: var(--radius-md);
-  background: var(--accent-gradient);
+.create-card:active {
+  transform: scale(0.97);
+}
+
+.create-orb {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-on-accent);
-  box-shadow: 0 6px 18px var(--accent-glow);
+  background: var(--c-accent);
+  color: var(--c-accent-ink);
 }
 
 .create-title {
-  font-size: 14px;
-  font-weight: 800;
-  text-align: center;
+  font-size: 18px;
 }
 
 .create-cost {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  background: var(--c-s1);
+  border: 1px solid var(--c-line);
   font-size: 12px;
   font-weight: 800;
-  color: var(--text-primary);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  padding: 4px 10px;
-  border-radius: var(--radius-pill);
 }
 
-.state-box {
-  text-align: center;
-  padding: 52px 20px;
-  color: var(--text-secondary);
-  font-size: 14px;
+.skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (min-width: 540px) {
+  .skeleton-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 780px) {
+  .skeleton-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.skeleton-grid .skeleton {
+  aspect-ratio: 1 / 1.38;
+}
+
+.skeleton-grid .skeleton.shifted {
+  transform: translate3d(0, 36px, 0);
+}
+
+.state {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
+  padding: 64px 24px;
+  text-align: center;
+  color: var(--c-text-2);
+  font-size: 14px;
+  line-height: 1.5;
 }
 
-.retry-btn {
-  padding: 9px 18px;
-  border-radius: var(--radius-pill);
-  border: none;
-  background: var(--accent-gradient);
-  color: var(--text-on-accent);
-  font-weight: 700;
-  cursor: pointer;
+.state-ico {
+  color: var(--c-text-3);
 }
 
-.bottom-loader {
-  height: 56px;
+.more-loader {
   display: flex;
   justify-content: center;
-  align-items: center;
-}
-
-.spinner {
-  width: 22px;
-  height: 22px;
-  border: 2.5px solid var(--border-strong);
-  border-top-color: var(--accent-primary);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+  padding: 24px 0 8px;
 }
 </style>

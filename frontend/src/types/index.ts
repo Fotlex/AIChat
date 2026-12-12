@@ -65,6 +65,11 @@ export interface SettingsInfoResponse {
   my_characters: Character[];
 }
 
+export interface BootstrapResponse {
+  user: User;
+  llms: LlmModel[];
+}
+
 export interface AuthorProfileResponse {
   user: {
     id: number;
@@ -94,16 +99,20 @@ export interface RedeemPromocodeResponse {
   reward: number;
   discount_percent: number;
   code: string;
+  balance?: number;
 }
 
 export interface Message {
   id: number | string;
+  client_key?: string;
   role: "user" | "assistant" | "system";
   content: string;
   created_at: string;
   is_pending?: boolean;
   is_error?: boolean;
   is_streaming?: boolean;
+  variants?: string[];
+  variant?: number;
 }
 
 export interface Chat {
@@ -126,6 +135,8 @@ export interface PaginatedResponse<T> {
   items: T[];
 }
 
-export type AppTheme = "atelier" | "aurora" | "velvet" | "paper";
+export type AppTheme = "ink" | "lagoon" | "rose" | "ember" | "paper";
 export type ChatFont = "system" | "serif" | "mono";
 export type ChatFontSize = "sm" | "md" | "lg";
+export type ChatLayout = "novel" | "bubbles";
+export type FxMode = "auto" | "full" | "lite";
