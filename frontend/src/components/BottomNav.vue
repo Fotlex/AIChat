@@ -3,8 +3,8 @@ import { navLinks } from "@/router/navigation";
 </script>
 
 <template>
-  <nav class="bottom-nav">
-    <div class="bottom-nav-inner">
+  <nav class="bottom-nav-wrap" aria-label="Основная навигация">
+    <div class="bottom-nav-pill">
       <router-link
         v-for="link in navLinks"
         :key="link.to"
@@ -12,53 +12,81 @@ import { navLinks } from "@/router/navigation";
         class="nav-button"
         active-class="active"
       >
-        <component :is="link.icon" />
-        <span>{{ link.name }}</span>
+        <component :is="link.icon" class="nav-icon" />
+        <span class="nav-label">{{ link.name }}</span>
       </router-link>
     </div>
   </nav>
 </template>
 
 <style scoped>
-.bottom-nav {
+.bottom-nav-wrap {
   position: fixed;
-  bottom: 0;
   left: 0;
   right: 0;
-  background-color: rgba(26, 26, 26, 0.9);
-  backdrop-filter: blur(10px);
-  border-top: 1px solid rgba(80, 80, 80, 0.5);
+  bottom: calc(10px + env(safe-area-inset-bottom));
   z-index: 100;
-  padding-bottom: env(safe-area-inset-bottom);
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
 }
-.bottom-nav-inner {
+
+.bottom-nav-pill {
+  pointer-events: auto;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  align-items: flex-start;
-  padding-top: 8px;
-  height: 70px;
+  grid-template-columns: repeat(4, 1fr);
+  align-items: center;
   width: 100%;
-  max-width: var(--app-max-width);
-  margin: 0 auto;
+  max-width: 440px;
+  height: 62px;
+  padding: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-chrome);
+  border: 1px solid var(--border-strong);
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(12px);
 }
+
 .nav-button {
-  background: none;
-  border: none;
-  color: #8e8e93;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  font-size: 10px;
+  justify-content: center;
+  gap: 3px;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  color: var(--text-muted);
   text-decoration: none;
-  padding: 0 5px;
-  transition: color 0.2s ease;
+  font-size: 11px;
+  font-weight: 600;
+  transition:
+    color 0.2s ease,
+    background-color 0.2s ease,
+    transform 0.12s ease;
 }
-.nav-button :deep(svg) {
-  width: 24px;
-  height: 24px;
+
+.nav-button:active {
+  transform: scale(0.94);
 }
+
+.nav-icon {
+  width: 22px;
+  height: 22px;
+}
+
 .nav-button.active {
-  color: #ffffff;
+  color: var(--text-primary);
+  background: radial-gradient(
+    circle at 50% 0%,
+    var(--accent-glow),
+    rgba(255, 255, 255, 0.06)
+  );
+}
+
+.nav-button.active .nav-icon {
+  color: var(--accent-primary);
 }
 </style>

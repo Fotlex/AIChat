@@ -1,128 +1,95 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { ref, onMounted } from "vue";
 import { useTariffStore } from "@/store/tariff";
 import { useUserStore } from "@/store/user";
+import { useTelegram } from "@/composables/useTelegram";
+import { useToast } from "@/composables/useToast";
 import {
   createPayment,
   createStarsPayment,
   getPaymentStatus,
 } from "@/api/tariffApi";
 import { redeemPromocode } from "@/api/userApi";
-import { useTelegram } from "@/composables/useTelegram";
-import { useToast } from "@/composables/useToast";
-import TariffCard from "@/components/TariffCard.vue";
 import type { Tariff } from "@/types";
+import TariffCard from "@/components/TariffCard.vue";
 
-const route = useRoute();
-const router = useRouter();
 const tariffStore = useTariffStore();
 const userStore = useUserStore();
 const { isTelegramMiniApp, openInvoice } = useTelegram();
 const { showToast } = useToast();
 
-const isPaying = ref(false);
-const isCheckingReturn = ref(false);
 const promoCode = ref("");
 const isRedeeming = ref(false);
+const isBuying = ref(false);
 
-const waitForPayment = async (
-  transactionId: string,
-  attempts = 8,
-  delayMs = 600,
-): Promise<"success" | "failed" | "pending"> => {
-  for (let i = 0; i < attempts; i++) {
-    try {
-      const { status } = await getPaymentStatus(transactionId);
-      if (status === "success" || status === "failed") {
-        return status;
-      }
-    } catch {}
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-  }
-  return "pending";
-};
+onMounted(() => {
+  tariffStore.loadTariffs();
+});
 
-const handleRedeemPromo = async () => {
-  const trimmed = promoCode.value.trim();
-  if (!trimmed || isRedeeming.value) return;
+const handlePromo = async () => {
+  if (!promoCode.value.trim() || isRedeeming.value) return;
   isRedeeming.value = true;
-
   try {
-    const res = await redeemPromocode(trimmed);
-    promoCode.value = "";
+    const res = await redeemPromocode(promoCode.value.trim());
     showToast(res.message, "success");
-
+    promoCode.value = "";
     if (res.reward > 0) {
       await userStore.fetchUser();
     }
     if (res.discount_percent > 0) {
-      await tariffStore.loadTariffs(true);
+      await Promise.all([
+        tariffStore.loadTariffs(true),
+        userStore.loadSettingsInfo(true),
+      ]);
     }
-    userStore.isSettingsLoaded = false;
   } catch (e: any) {
-    showToast(e.response?.data?.error || "Ошибка активации промокода", "error");
+    showToast(e.response?.data?.error || "Неверный промокод", "error");
   } finally {
     isRedeeming.value = false;
   }
 };
 
-onMounted(async () => {
-  tariffStore.loadTariffs();
-
-  const txId = route.query.tx;
-  if (typeof txId === "string" && txId.trim()) {
-    isCheckingReturn.value = true;
+const pollPaymentStatus = async (transactionId: string) => {
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
     try {
-      const status = await waitForPayment(txId, 10, 800);
-      await userStore.fetchUser();
-      await tariffStore.loadTariffs(true);
-      userStore.isSettingsLoaded = false;
-
-      if (status === "success") {
-        showToast("Оплата прошла успешно! Баланс пополнен 💎", "success");
-      } else if (status === "failed") {
-        showToast("Оплата не была завершена", "error");
-      } else {
-        showToast("Платёж обрабатывается, баланс скоро обновится", "success");
+      const res = await getPaymentStatus(transactionId);
+      if (res.status === "success") {
+        await userStore.fetchUser();
+        showToast("Оплата прошла успешно! Кристаллы начислены 💎", "success");
+        return;
       }
-    } finally {
-      isCheckingReturn.value = false;
-      router.replace({ query: {} });
+      if (res.status === "failed") {
+        showToast("Оплата не была завершена", "error");
+        return;
+      }
+    } catch {
+      break;
     }
   }
-});
+};
 
-const handleSelectTariff = async (tariff: Tariff) => {
-  if (isPaying.value || isCheckingReturn.value) return;
-  isPaying.value = true;
-
+const handleBuy = async (tariff: Tariff) => {
+  if (isBuying.value) return;
+  isBuying.value = true;
   try {
-    if (isTelegramMiniApp) {
+    if (isTelegramMiniApp || tariff.currency === "XTR") {
       const res = await createStarsPayment(tariff.id);
       const status = await openInvoice(res.invoice_url);
-
       if (status === "paid") {
-        const confirmed = await waitForPayment(res.transaction_id, 6, 450);
-        await userStore.fetchUser();
-        await tariffStore.loadTariffs(true);
-        userStore.isSettingsLoaded = false;
-        if (confirmed === "success") {
-          showToast(`Баланс пополнен на ${tariff.reward} 💎`, "success");
-        } else {
-          showToast("Платёж обрабатывается, баланс скоро обновится", "success");
-        }
+        await pollPaymentStatus(res.transaction_id);
       } else if (status === "failed") {
-        showToast("Оплата не прошла", "error");
+        showToast("Ошибка оплаты в Telegram", "error");
       }
     } else {
       const res = await createPayment(tariff.id);
-      window.location.href = res.payment_url;
+      window.open(res.payment_url, "_blank", "noopener,noreferrer");
+      pollPaymentStatus(res.transaction_id);
     }
-  } catch {
-    showToast("Ошибка при создании платежа", "error");
+  } catch (e: any) {
+    showToast(e.response?.data?.error || "Не удалось создать платёж", "error");
   } finally {
-    isPaying.value = false;
+    isBuying.value = false;
   }
 };
 </script>
@@ -132,53 +99,43 @@ const handleSelectTariff = async (tariff: Tariff) => {
     <div class="payment-method-banner">
       {{
         isTelegramMiniApp
-          ? "Оплата через Telegram Stars ⭐"
-          : "Оплата картой или СБП через ЮKassa 💳"
+          ? "⭐ Оплата через Telegram Stars"
+          : "💳 Оплата картой / СБП"
       }}
     </div>
 
     <div v-if="tariffStore.activeDiscount" class="discount-banner">
-      🎟️ Действует скидка
-      <strong>-{{ tariffStore.activeDiscount.discount_percent }}%</strong>
-      (промокод <code>{{ tariffStore.activeDiscount.code }}</code
-      >) на следующую покупку
+      🎟️ Ваша скидка -{{ tariffStore.activeDiscount.discount_percent }}% ({{
+        tariffStore.activeDiscount.code
+      }}) применена к ценам!
     </div>
 
     <div class="store-promo-box">
       <input
         v-model="promoCode"
-        placeholder="Промокод на скидку или монеты"
-        @keyup.enter="handleRedeemPromo"
+        placeholder="Есть промокод?"
+        @keyup.enter="handlePromo"
       />
-      <button
-        @click="handleRedeemPromo"
-        :disabled="!promoCode.trim() || isRedeeming"
-      >
-        {{ isRedeeming ? "..." : "Применить" }}
+      <button @click="handlePromo" :disabled="!promoCode.trim() || isRedeeming">
+        Применить
       </button>
     </div>
 
-    <div
-      v-if="
-        (tariffStore.isLoading && tariffStore.tariffs.length === 0) ||
-        isCheckingReturn
-      "
-      class="loader"
-    >
+    <div v-if="tariffStore.isLoading" class="loader">
       <div class="spinner"></div>
     </div>
 
     <div v-else-if="tariffStore.tariffs.length === 0" class="empty-state">
-      Тарифы временно недоступны
+      Тарифы скоро появятся
     </div>
 
     <div v-else class="tariffs-grid">
       <TariffCard
-        v-for="(t, index) in tariffStore.tariffs"
-        :key="t.id"
-        :tariff="t"
-        :isPopular="index === 1"
-        @select="handleSelectTariff"
+        v-for="(tariff, idx) in tariffStore.tariffs"
+        :key="tariff.id"
+        :tariff="tariff"
+        :is-popular="idx === 1"
+        @select="handleBuy"
       />
     </div>
   </div>
@@ -189,14 +146,15 @@ const handleSelectTariff = async (tariff: Tariff) => {
   padding: 16px;
   height: 100%;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 .payment-method-banner {
   margin-bottom: 12px;
   padding: 10px 14px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.85);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 600;
   text-align: center;
@@ -204,7 +162,7 @@ const handleSelectTariff = async (tariff: Tariff) => {
 .discount-banner {
   margin-bottom: 12px;
   padding: 10px 14px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   background: rgba(52, 199, 89, 0.14);
   border: 1px solid rgba(52, 199, 89, 0.35);
   color: #d9ffe3;
@@ -218,23 +176,24 @@ const handleSelectTariff = async (tariff: Tariff) => {
 }
 .store-promo-box input {
   flex: 1;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 12px;
+  min-width: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
   padding: 10px 14px;
-  color: #fff;
-  font-size: 14px;
+  color: var(--text-primary);
+  font-size: 16px;
   outline: none;
 }
 .store-promo-box input:focus {
-  border-color: #007aff;
+  border-color: var(--accent-primary);
 }
 .store-promo-box button {
-  background: #007aff;
+  background: var(--accent-gradient);
   color: #fff;
   border: none;
   padding: 0 16px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
@@ -246,11 +205,11 @@ const handleSelectTariff = async (tariff: Tariff) => {
 .tariffs-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 16px;
+  gap: 12px;
   padding-bottom: 20px;
 }
 .empty-state {
-  color: #8e8e93;
+  color: var(--text-secondary);
   text-align: center;
   padding-top: 80px;
   font-size: 15px;
@@ -264,7 +223,7 @@ const handleSelectTariff = async (tariff: Tariff) => {
   width: 32px;
   height: 32px;
   border: 3px solid rgba(255, 255, 255, 0.1);
-  border-top-color: #007aff;
+  border-top-color: var(--accent-primary);
   border-radius: 50%;
   animation: spin 1s linear infinite;
 }

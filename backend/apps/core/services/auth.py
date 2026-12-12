@@ -160,7 +160,6 @@ def revoke_session_sync(refresh_token: str) -> None:
 
 
 def check_rate_limit_sync(key: str, limit: int, window_seconds: int, increment: bool = True) -> bool:
-    """Возвращает True, если запрос разрешён; False, если превышен лимит."""
     now = timezone.now()
     window_delta = timedelta(seconds=window_seconds)
 

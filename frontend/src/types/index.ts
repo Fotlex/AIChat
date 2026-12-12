@@ -1,9 +1,13 @@
 export type ModerationStatus = "private" | "pending" | "approved" | "rejected";
+export type CharacterGender = "M" | "F";
+export type GenderFilter = "all" | CharacterGender;
+export type TabFilter = "all" | "favorites" | "my";
+export type SortOption = "popular" | "recent";
 
 export interface Character {
   id: number;
   name: string;
-  gender: "M" | "F";
+  gender: CharacterGender;
   tagline: string;
   user_story: string;
   photo: string | null;
@@ -17,6 +21,12 @@ export interface Character {
   is_public?: boolean;
   moderation_status?: ModerationStatus;
   moderation_comment?: string;
+}
+
+export interface CharactersFeedResponse {
+  items: Character[];
+  next_cursor: string | null;
+  featured_list?: Character[];
 }
 
 export interface ActiveDiscount {

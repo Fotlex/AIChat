@@ -1,10 +1,16 @@
 import { defineStore } from "pinia";
 import { getCharacters, toggleFavoriteApi } from "@/api";
-import type { Character } from "@/types";
-import { shallowRef, computed, ref, triggerRef } from "vue";
+import type {
+  Character,
+  CharacterGender,
+  GenderFilter,
+  ModerationStatus,
+  SortOption,
+  TabFilter,
+} from "@/types";
+import { computed, ref, shallowRef, triggerRef } from "vue";
 
-export type TabFilter = "all" | "favorites" | "my";
-export type SortOption = "recent" | "popular";
+export type MyStatusFilter = "all" | ModerationStatus;
 
 interface ListState {
   items: Character[];
@@ -12,61 +18,38 @@ interface ListState {
   nextCursor: string | null;
   isLoading: boolean;
   isLoaded: boolean;
+  loadedAt: number;
+  error: string | null;
 }
 
-function shouldInsertInFavorites(
-  char: Character,
-  lastItem: Character,
-  sort: SortOption,
-): boolean {
-  if (sort === "popular") {
-    if (char.likes_count > lastItem.likes_count) return true;
-    if (char.likes_count === lastItem.likes_count) {
-      return char.id > lastItem.id;
-    }
-    return false;
-  } else {
-    const charTime = new Date(char.created_at || 0).getTime();
-    const lastTime = new Date(lastItem.created_at || 0).getTime();
-    if (charTime > lastTime) return true;
-    if (charTime === lastTime) {
-      return char.id > lastItem.id;
-    }
-    return false;
-  }
-}
-
-function findInsertionIndex(
-  items: Character[],
-  char: Character,
-  sort: SortOption,
-): number {
-  if (sort === "popular") {
-    const idx = items.findIndex((item) => {
-      if (char.likes_count > item.likes_count) return true;
-      if (char.likes_count === item.likes_count) {
-        return char.id > item.id;
-      }
-      return false;
-    });
-    return idx === -1 ? items.length : idx;
-  } else {
-    const charTime = new Date(char.created_at || 0).getTime();
-    const idx = items.findIndex((item) => {
-      const itemTime = new Date(item.created_at || 0).getTime();
-      if (charTime > itemTime) return true;
-      if (charTime === itemTime) {
-        return char.id > item.id;
-      }
-      return false;
-    });
-    return idx === -1 ? items.length : idx;
-  }
-}
+const CACHE_TTL_MS = 60_000;
 
 export const useCharactersStore = defineStore("characters", () => {
   const storage: Record<string, ListState> = {};
   const characterCache = shallowRef(new Map<number, Character>());
+  const featuredByGender = shallowRef<Record<CharacterGender, Character[]>>({
+    F: [],
+    M: [],
+  });
+
+  const activeTab = ref<TabFilter>("all");
+  const catalogGender = ref<CharacterGender>("F");
+  const myGender = ref<GenderFilter>("all");
+  const activeSort = ref<SortOption>("popular");
+  const myStatusFilter = ref<MyStatusFilter>("all");
+
+  const activeGender = computed<GenderFilter>(() =>
+    activeTab.value === "my" ? myGender.value : catalogGender.value,
+  );
+
+  const activeFeaturedList = computed<Character[]>(() => {
+    if (activeTab.value !== "all" || activeSort.value !== "popular") {
+      return [];
+    }
+    return featuredByGender.value[catalogGender.value] ?? [];
+  });
+
+  let activeAbortController: AbortController | null = null;
 
   const currentList = shallowRef<ListState>({
     items: [],
@@ -74,10 +57,38 @@ export const useCharactersStore = defineStore("characters", () => {
     nextCursor: null,
     isLoading: false,
     isLoaded: false,
+    loadedAt: 0,
+    error: null,
   });
 
-  const activeTab = ref<TabFilter>("all");
-  const activeSort = ref<SortOption>("popular");
+  function getListKey(
+    tab = activeTab.value,
+    gender = activeGender.value,
+    sort = activeSort.value,
+  ) {
+    const effectiveGender = tab === "my" ? "all" : gender;
+    const effectiveSort = tab === "my" ? "recent" : sort;
+    return `${tab}_${effectiveGender}_${effectiveSort}`;
+  }
+
+  function ensureState(key: string): ListState {
+    if (!storage[key]) {
+      storage[key] = {
+        items: [],
+        ids: new Set(),
+        nextCursor: null,
+        isLoading: false,
+        isLoaded: false,
+        loadedAt: 0,
+        error: null,
+      };
+    }
+    return storage[key];
+  }
+
+  function syncCurrent() {
+    currentList.value = ensureState(getListKey());
+  }
 
   function cacheCharacter(char: Character) {
     characterCache.value.set(char.id, char);
@@ -87,7 +98,6 @@ export const useCharactersStore = defineStore("characters", () => {
   function getCachedCharacter(id: number): Character | null {
     const fromMap = characterCache.value.get(id);
     if (fromMap) return fromMap;
-
     for (const key in storage) {
       const found = storage[key]?.items.find((c) => c.id === id);
       if (found) return found;
@@ -95,58 +105,93 @@ export const useCharactersStore = defineStore("characters", () => {
     return null;
   }
 
-  function syncCurrent() {
-    const key = `${activeTab.value}_${activeSort.value}`;
-    if (!storage[key]) {
-      storage[key] = {
-        items: [],
-        ids: new Set(),
-        nextCursor: null,
-        isLoading: false,
-        isLoaded: false,
-      };
+  const filteredItems = computed(() => {
+    const raw = currentList.value.items;
+    if (activeTab.value !== "my") {
+      return raw;
     }
-    currentList.value = storage[key];
-  }
+    return raw.filter((c) => {
+      if (myGender.value !== "all" && c.gender && c.gender !== myGender.value) {
+        return false;
+      }
+      if (
+        myStatusFilter.value !== "all" &&
+        c.moderation_status !== myStatusFilter.value
+      ) {
+        return false;
+      }
+      return true;
+    });
+  });
 
-  const chunkedItems = computed(() => {
-    const items = currentList.value.items;
-    const chunks: Character[][] = [];
-    for (let i = 0; i < items.length; i += 2) {
-      chunks.push(items.slice(i, i + 2));
+  type GridSlot =
+    | { kind: "create" }
+    | { kind: "character"; character: Character };
+
+  const chunkedSlots = computed(() => {
+    const slots: GridSlot[] = [];
+    if (activeTab.value === "my") {
+      slots.push({ kind: "create" });
+    }
+    for (const char of filteredItems.value) {
+      slots.push({ kind: "character", character: char });
+    }
+    const chunks: [GridSlot | null, GridSlot | null][] = [];
+    for (let i = 0; i < slots.length; i += 2) {
+      chunks.push([slots[i] ?? null, slots[i + 1] ?? null]);
     }
     return chunks;
   });
 
+  function isStale(list: ListState): boolean {
+    return !list.isLoaded || Date.now() - list.loadedAt > CACHE_TTL_MS;
+  }
+
   function setTab(tab: TabFilter) {
+    if (activeTab.value === tab) return;
     activeTab.value = tab;
     syncCurrent();
-    if (!currentList.value.isLoaded) fetchCharacters();
+    if (isStale(currentList.value)) {
+      fetchCharacters(true);
+    }
+  }
+
+  function setGender(gender: GenderFilter) {
+    if (activeTab.value === "my") {
+      myGender.value = gender;
+      return;
+    }
+    if (gender === "all" || catalogGender.value === gender) return;
+    catalogGender.value = gender;
+    syncCurrent();
+    if (isStale(currentList.value)) {
+      fetchCharacters(true);
+    }
   }
 
   function setSort(sort: SortOption) {
+    if (activeSort.value === sort) return;
     activeSort.value = sort;
     syncCurrent();
-    if (!currentList.value.isLoaded) fetchCharacters();
+    if (isStale(currentList.value)) {
+      fetchCharacters(true);
+    }
+  }
+
+  function setMyStatusFilter(status: MyStatusFilter) {
+    myStatusFilter.value = status;
   }
 
   function checkAndLoad() {
-    if (!currentList.value.isLoaded) {
-      fetchCharacters();
+    if (isStale(currentList.value)) {
+      fetchCharacters(currentList.value.isLoaded);
     }
   }
 
   function invalidateTab(tab: TabFilter) {
-    for (const sort of ["popular", "recent"] as SortOption[]) {
-      const key = `${tab}_${sort}`;
-      if (storage[key]) {
-        storage[key] = {
-          items: [],
-          ids: new Set(),
-          nextCursor: null,
-          isLoading: false,
-          isLoaded: false,
-        };
+    for (const key in storage) {
+      if (key.startsWith(`${tab}_`)) {
+        delete storage[key];
       }
     }
     syncCurrent();
@@ -156,102 +201,105 @@ export const useCharactersStore = defineStore("characters", () => {
     const targetChar = getCachedCharacter(characterId);
     if (!targetChar) return;
 
-    const willBeFavorite = !targetChar.is_favorite;
-    const backupStates = JSON.parse(JSON.stringify(storage));
-    const prevCached = { ...targetChar };
+    const prevFav = targetChar.is_favorite;
+    const prevLikes = targetChar.likes_count;
+    const nextFav = !prevFav;
+    const nextLikes = Math.max(0, prevLikes + (nextFav ? 1 : -1));
 
-    const cached = characterCache.value.get(characterId);
-    if (cached) {
-      cached.is_favorite = willBeFavorite;
-      cached.likes_count = Math.max(
-        0,
-        cached.likes_count + (willBeFavorite ? 1 : -1),
-      );
+    const applyValues = (fav: boolean, likes: number) => {
+      const cached = characterCache.value.get(characterId);
+      if (cached) {
+        cached.is_favorite = fav;
+        cached.likes_count = likes;
+      }
+      for (const key in storage) {
+        const state = storage[key];
+        if (!state) continue;
+        const item = state.items.find((c) => c.id === characterId);
+        if (item) {
+          item.is_favorite = fav;
+          item.likes_count = likes;
+        }
+      }
+      (["F", "M"] as CharacterGender[]).forEach((g) => {
+        const idx = featuredByGender.value[g].findIndex(
+          (c) => c.id === characterId,
+        );
+        if (idx !== -1) {
+          featuredByGender.value[g][idx]!.is_favorite = fav;
+          featuredByGender.value[g][idx]!.likes_count = likes;
+        }
+      });
+      triggerRef(featuredByGender);
       triggerRef(characterCache);
-    }
+      triggerRef(currentList);
+    };
+
+    applyValues(nextFav, nextLikes);
 
     for (const key in storage) {
-      const state = storage[key];
-      if (!state) continue;
-
-      const char = state.items.find((c) => c.id === characterId);
-      if (char) {
-        char.is_favorite = willBeFavorite;
-        char.likes_count = Math.max(
-          0,
-          char.likes_count + (willBeFavorite ? 1 : -1),
-        );
+      if (!key.startsWith("favorites_")) continue;
+      const favState = storage[key];
+      if (!favState?.isLoaded) continue;
+      const matchesGender =
+        !targetChar.gender || key.includes(`_${targetChar.gender}_`);
+      if (nextFav && matchesGender && !favState.ids.has(characterId)) {
+        favState.items.unshift({
+          ...targetChar,
+          is_favorite: true,
+          likes_count: nextLikes,
+        });
+        favState.ids.add(characterId);
+      } else if (!nextFav && favState.ids.has(characterId)) {
+        favState.items = favState.items.filter((c) => c.id !== characterId);
+        favState.ids.delete(characterId);
       }
     }
-
-    if (willBeFavorite) {
-      const clonedChar: Character = {
-        ...targetChar,
-        is_favorite: true,
-      };
-
-      for (const sort of ["popular", "recent"] as SortOption[]) {
-        const favKey = `favorites_${sort}`;
-        const favState = storage[favKey];
-        if (favState && favState.isLoaded) {
-          if (!favState.ids.has(characterId)) {
-            const lastItem = favState.items[favState.items.length - 1];
-
-            const fitsInWindow =
-              !lastItem ||
-              shouldInsertInFavorites(clonedChar, lastItem, sort) ||
-              favState.nextCursor === null;
-
-            if (fitsInWindow) {
-              const idx = findInsertionIndex(favState.items, clonedChar, sort);
-              favState.items.splice(idx, 0, clonedChar);
-              favState.ids.add(characterId);
-            }
-          }
-        }
-      }
-    } else {
-      for (const sort of ["popular", "recent"] as SortOption[]) {
-        const favKey = `favorites_${sort}`;
-        const favState = storage[favKey];
-        if (favState) {
-          favState.items = favState.items.filter((c) => c.id !== characterId);
-          favState.ids.delete(characterId);
-        }
-      }
-    }
-
     triggerRef(currentList);
 
     try {
       await toggleFavoriteApi(characterId);
     } catch {
-      characterCache.value.set(characterId, prevCached);
-      triggerRef(characterCache);
-      for (const key in storage) {
-        if (storage[key] && backupStates[key]) {
-          storage[key].items = backupStates[key].items;
-          storage[key].ids = new Set(backupStates[key].ids);
-          storage[key].nextCursor = backupStates[key].nextCursor;
-        }
-      }
-      triggerRef(currentList);
+      applyValues(prevFav, prevLikes);
+      invalidateTab("favorites");
     }
   }
 
-  async function fetchCharacters() {
-    const list = currentList.value;
-    if (list.isLoading || (list.isLoaded && !list.nextCursor)) return;
+  async function fetchCharacters(reset = false) {
+    const key = getListKey();
+    const list = ensureState(key);
+
+    if (!reset && (list.isLoading || (list.isLoaded && !list.nextCursor))) {
+      return;
+    }
+
+    if (activeAbortController) {
+      activeAbortController.abort();
+    }
+    activeAbortController = new AbortController();
 
     list.isLoading = true;
+    list.error = null;
     triggerRef(currentList);
 
     try {
+      const reqTab = activeTab.value;
+      const reqGender: GenderFilter =
+        reqTab === "my" ? "all" : catalogGender.value;
+      const reqSort: SortOption = reqTab === "my" ? "recent" : activeSort.value;
+
       const response = await getCharacters({
-        tab: activeTab.value,
-        sort: activeSort.value,
-        cursor: list.nextCursor || undefined,
+        tab: reqTab,
+        gender: reqGender,
+        sort: reqSort,
+        cursor: reset ? null : list.nextCursor,
+        signal: activeAbortController.signal,
       });
+
+      if (reset) {
+        list.items = [];
+        list.ids.clear();
+      }
 
       for (const char of response.items) {
         characterCache.value.set(char.id, char);
@@ -261,9 +309,28 @@ export const useCharactersStore = defineStore("characters", () => {
         }
       }
 
+      if (reqTab === "all" && reqSort === "popular" && reqGender !== "all") {
+        if (response.featured_list && response.featured_list.length > 0) {
+          featuredByGender.value[reqGender] = response.featured_list;
+          triggerRef(featuredByGender);
+        } else if (
+          featuredByGender.value[reqGender].length === 0 &&
+          list.items.length > 0
+        ) {
+          featuredByGender.value[reqGender] = list.items.slice(0, 4);
+          triggerRef(featuredByGender);
+        }
+      }
+
       list.nextCursor = response.next_cursor;
       list.isLoaded = true;
+      list.loadedAt = Date.now();
       triggerRef(characterCache);
+    } catch (e: any) {
+      if (e?.name === "CanceledError" || e?.code === "ERR_CANCELED") {
+        return;
+      }
+      list.error = "Не удалось загрузить персонажей";
     } finally {
       list.isLoading = false;
       triggerRef(currentList);
@@ -274,11 +341,17 @@ export const useCharactersStore = defineStore("characters", () => {
 
   return {
     activeTab,
+    activeGender,
     activeSort,
+    myStatusFilter,
     currentList,
-    chunkedItems,
+    filteredItems,
+    chunkedSlots,
+    activeFeaturedList,
     setTab,
+    setGender,
     setSort,
+    setMyStatusFilter,
     fetchCharacters,
     checkAndLoad,
     invalidateTab,

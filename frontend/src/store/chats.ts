@@ -67,15 +67,7 @@ export const useChatsStore = defineStore("chats", () => {
       return;
     }
 
-    if (chatsList.value.length === 0 && !isChatsLoaded.value) {
-      await fetchChatsList();
-    }
-
     const charStore = useCharactersStore();
-    if (charStore.currentList.items.length === 0) {
-      await charStore.fetchCharacters();
-    }
-
     let character = charStore.getCachedCharacter(characterId) ?? undefined;
     let chatId = character?.chat_id || null;
 
@@ -88,7 +80,6 @@ export const useChatsStore = defineStore("chats", () => {
         if (!character) character = existingChat.character;
       }
     }
-
     const initialState: ChatState = {
       characterId,
       chatId,
@@ -160,7 +151,7 @@ export const useChatsStore = defineStore("chats", () => {
     triggerRef(chatCache);
 
     try {
-      const token = localStorage.getItem("access_token");
+      // const token = localStorage.getItem("access_token");
       const authStore = useAuthStore();
       const doFetch = (token: string | null) =>
         fetch(`/api/v1/chats/character/${state.characterId}/send/`, {

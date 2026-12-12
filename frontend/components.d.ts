@@ -8,12 +8,15 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    BackButton: typeof import('./src/components/BackButton.vue')['default']
     BlankLayout: typeof import('./src/layouts/BlankLayout.vue')['default']
     BottomNav: typeof import('./src/components/BottomNav.vue')['default']
+    CatalogToolbar: typeof import('./src/components/CatalogToolbar.vue')['default']
     CharacterCard: typeof import('./src/components/CharacterCard.vue')['default']
     CharacterList: typeof import('./src/components/CharacterList.vue')['default']
     ChatHeader: typeof import('./src/components/ChatHeader.vue')['default']
     DefaultLayout: typeof import('./src/layouts/DefaultLayout.vue')['default']
+    FeaturedCarousel: typeof import('./src/components/FeaturedCarousel.vue')['default']
     ILocalArrowLeft: typeof import('~icons/local/arrow-left')['default']
     ILocalCheck: typeof import('~icons/local/check')['default']
     ILocalCrystal: typeof import('~icons/local/crystal')['default']

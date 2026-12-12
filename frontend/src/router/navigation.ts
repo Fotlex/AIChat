@@ -4,7 +4,6 @@ import ILocalHome from "virtual:icons/local/home";
 import ILocalChat from "virtual:icons/local/chat";
 import ILocalStore from "virtual:icons/local/store";
 import ILocalSettings from "virtual:icons/local/settings";
-import ILocalGenerate from "virtual:icons/local/generate";
 
 interface NavLink {
   to: string;
@@ -13,29 +12,8 @@ interface NavLink {
 }
 
 export const navLinks: NavLink[] = [
-  {
-    to: "/",
-    name: "Персонажи",
-    icon: ILocalHome,
-  },
-  {
-    to: "/chats",
-    name: "Чаты",
-    icon: ILocalChat,
-  },
-  {
-    to: "/create",
-    name: "Создать",
-    icon: ILocalGenerate,
-  },
-  {
-    to: "/store",
-    name: "Магазин",
-    icon: ILocalStore,
-  },
-  {
-    to: "/settings",
-    name: "Настройки",
-    icon: ILocalSettings,
-  },
+  { to: "/", name: "Главная", icon: ILocalHome },
+  { to: "/chats", name: "Чаты", icon: ILocalChat },
+  { to: "/store", name: "Маркет", icon: ILocalStore },
+  { to: "/settings", name: "Профиль", icon: ILocalSettings },
 ];

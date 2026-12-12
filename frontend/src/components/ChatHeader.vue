@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Character } from "@/types";
+import BackButton from "@/components/BackButton.vue";
 
 defineProps<{
   character: Character | null;
@@ -14,9 +15,7 @@ const emit = defineEmits<{
 <template>
   <header class="chat-header">
     <div class="chat-header-content">
-      <button @click="emit('back')" class="back-button">
-        <i-local-arrow-left />
-      </button>
+      <BackButton class="header-back" @click="emit('back')" />
 
       <div v-if="character" class="character-info">
         <img
@@ -41,20 +40,20 @@ const emit = defineEmits<{
   top: 0;
   left: 0;
   right: 0;
-  height: calc(50px + env(safe-area-inset-top));
+  height: calc(var(--header-height) + env(safe-area-inset-top));
   padding-top: env(safe-area-inset-top);
-  background-color: rgba(26, 26, 26, 0.9);
+  background-color: var(--bg-chrome);
   backdrop-filter: blur(10px);
-  border-bottom: 1px solid rgba(80, 80, 80, 0.5);
+  border-bottom: 1px solid var(--border-subtle);
   z-index: 100;
-  color: white;
+  color: var(--text-primary);
 }
 
 .chat-header-content {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  height: 50px;
+  height: var(--header-height);
   padding: 0 16px;
   position: relative;
   width: 100%;
@@ -62,27 +61,9 @@ const emit = defineEmits<{
   margin: 0 auto;
 }
 
-.back-button {
-  background: rgba(255, 255, 255, 0.1);
-  border: none;
-  color: #fff;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  transition: background-color 0.2s;
+.header-back {
+  position: relative;
   z-index: 5;
-}
-.back-button:hover {
-  background-color: rgba(255, 255, 255, 0.1);
-}
-.back-button > :deep(svg) {
-  width: 24px;
-  height: 24px;
-  fill: #fff;
 }
 
 .character-info {
@@ -93,39 +74,43 @@ const emit = defineEmits<{
   display: flex;
   align-items: center;
   gap: 10px;
-  font-weight: 600;
+  font-weight: 700;
+  max-width: 52%;
 }
 
 .header-avatar {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
 }
 
 .character-name {
-  font-size: 17px;
+  font-size: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .user-balance {
   display: flex;
   align-items: center;
   gap: 6px;
-  background-color: rgba(255, 255, 255, 0.1);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
   padding: 6px 12px;
-  border-radius: 20px;
-  font-size: 16px;
-  font-weight: 500;
+  border-radius: var(--radius-pill);
+  font-size: 14px;
+  font-weight: 700;
   margin-left: auto;
   z-index: 5;
 }
 
 .balance-icon {
-  width: 18px;
-  height: 18px;
-  color: #a9a9b2;
-}
-.balance-icon :deep(path) {
-  stroke: #81b2ff;
+  width: 16px;
+  height: 16px;
+  color: var(--crystal);
 }
 </style>

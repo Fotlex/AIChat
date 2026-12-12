@@ -1,36 +1,42 @@
 <script setup lang="ts">
 import { onMounted } from "vue";
 import { useUserStore } from "@/store/user";
+import { useRouter } from "vue-router";
 
-defineProps<{
-  title: string;
-}>();
+defineProps<{ title: string }>();
 
 const userStore = useUserStore();
+const router = useRouter();
+
 onMounted(() => {
-  userStore.fetchUser();
+  if (!userStore.currentUser) {
+    userStore.fetchUser();
+  }
 });
 </script>
 
 <template>
   <header class="top-nav">
     <div class="top-nav-inner">
-      <h1 class="page-title">{{ title }}</h1>
+      <div class="brand-title">
+        <span class="brand-dot"></span>
+        <h1 class="page-title">{{ title }}</h1>
+      </div>
 
       <div class="header-right">
         <button
           v-if="userStore.canClaimBonus"
-          class="daily-bonus-btn bounce-animation"
+          class="daily-bonus-btn"
           @click="userStore.claimDailyBonus"
-          aria-label="Забрать бонус"
+          aria-label="Забрать ежедневный бонус"
         >
           🎁
         </button>
 
-        <div class="user-balance">
+        <button class="user-balance" @click="router.push('/store')">
           <i-local-crystal class="balance-icon" />
           <span>{{ userStore.balance }}</span>
-        </div>
+        </button>
       </div>
     </div>
   </header>
@@ -42,32 +48,48 @@ onMounted(() => {
   top: 0;
   left: 0;
   right: 0;
-  background-color: rgba(26, 26, 26, 0.9);
+  background: var(--bg-chrome);
   backdrop-filter: blur(10px);
-  border-bottom: 1px solid rgba(80, 80, 80, 0.5);
+  border-bottom: 1px solid var(--border-subtle);
   z-index: 100;
-  color: white;
   padding-top: env(safe-area-inset-top);
 }
 .top-nav-inner {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  height: 50px;
+  height: 54px;
   padding: 0 16px;
   width: 100%;
   max-width: var(--app-max-width);
   margin: 0 auto;
 }
+.brand-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.brand-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-gradient);
+  box-shadow: 0 0 10px var(--accent-glow);
+}
+.page-title {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.3px;
+}
 .header-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 .daily-bonus-btn {
-  background: rgba(255, 215, 0, 0.15);
-  border: 1px solid rgba(255, 215, 0, 0.3);
-  font-size: 20px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  font-size: 18px;
   width: 36px;
   height: 36px;
   border-radius: 50%;
@@ -75,51 +97,23 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  outline: none;
-  -webkit-tap-highlight-color: transparent;
-  will-change: transform;
-}
-
-.bounce-animation {
-  animation: jump 2.5s infinite ease-in-out;
-}
-
-@keyframes jump {
-  0%,
-  20%,
-  50%,
-  80%,
-  100% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  40% {
-    transform: translate3d(0, -6px, 0) scale(1.1);
-  }
-  60% {
-    transform: translate3d(0, -3px, 0) scale(1.05);
-  }
-}
-
-.page-title {
-  font-size: 18px;
-  font-weight: 600;
 }
 .user-balance {
   display: flex;
   align-items: center;
   gap: 6px;
-  background-color: rgba(255, 255, 255, 0.1);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
   padding: 6px 12px;
-  border-radius: 20px;
-  font-size: 16px;
-  font-weight: 500;
+  border-radius: var(--radius-pill);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
 }
 .balance-icon {
-  width: 18px;
-  height: 18px;
-  color: #a9a9b2;
-}
-.balance-icon :deep(path) {
-  stroke: #81b2ff;
+  width: 16px;
+  height: 16px;
+  color: var(--crystal);
 }
 </style>

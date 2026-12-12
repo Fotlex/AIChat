@@ -1,29 +1,26 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { computed, ref, onMounted, watch } from "vue";
+import { useVirtualizer } from "@tanstack/vue-virtual";
 import { useChatsStore } from "@/store/chats";
 import { useRouter } from "vue-router";
-import { useVirtualizer } from "@tanstack/vue-virtual";
 
-const chatsStore = useChatsStore();
+const store = useChatsStore();
 const router = useRouter();
 const parentRef = ref<HTMLElement | null>(null);
 
 onMounted(() => {
-  if (!chatsStore.isChatsLoaded) {
-    chatsStore.fetchChatsList();
+  if (!store.isChatsLoaded) {
+    store.fetchChatsList(false);
   }
 });
 
-const openChat = (characterId: number) => {
-  router.push({ name: "chat", params: { id: characterId } });
-};
-
 const rowVirtualizer = useVirtualizer(
   computed(() => ({
-    count: chatsStore.chatsList.length,
+    count: store.chatsList.length,
     getScrollElement: () => parentRef.value,
-    estimateSize: () => 76,
+    estimateSize: () => 84,
     overscan: 5,
+    getItemKey: (index) => store.chatsList[index]?.id ?? index,
   })),
 );
 
@@ -31,31 +28,32 @@ const virtualRows = computed(() => rowVirtualizer.value.getVirtualItems());
 const totalSize = computed(() => rowVirtualizer.value.getTotalSize());
 
 watch(
-  () => virtualRows.value,
-  (newRows) => {
-    if (!newRows.length) return;
-    const lastItem = newRows[newRows.length - 1];
-    if (lastItem && lastItem.index >= chatsStore.chatsList.length - 3) {
-      chatsStore.fetchChatsList(true);
+  () => rowVirtualizer.value.getVirtualItems(),
+  (virtualItems) => {
+    if (!virtualItems.length) return;
+    const last = virtualItems[virtualItems.length - 1];
+    if (
+      last &&
+      last.index >= store.chatsList.length - 4 &&
+      store.chatsNextCursor
+    ) {
+      store.fetchChatsList(true);
     }
   },
 );
+
+const openChat = (characterId: number) => {
+  router.push({ name: "chat", params: { id: characterId } });
+};
 </script>
 
 <template>
   <div ref="parentRef" class="virtual-scroll-container">
     <div
-      v-if="!chatsStore.isChatsLoaded && chatsStore.isChatsLoading"
+      v-if="store.isChatsLoaded && store.chatsList.length === 0"
       class="status-message"
     >
-      Загрузка чатов...
-    </div>
-
-    <div
-      v-else-if="chatsStore.isChatsLoaded && chatsStore.chatsList.length === 0"
-      class="status-message"
-    >
-      У вас пока нет чатов. Начните общение с персонажем!
+      У вас пока нет активных чатов.<br />Выберите персонажа на главной!
     </div>
 
     <div v-else class="virtual-sizer" :style="{ height: `${totalSize}px` }">
@@ -64,44 +62,41 @@ watch(
         :key="virtualRow.key.toString()"
         class="virtual-row"
         :style="{
-          transform: `translateY(${virtualRow.start}px)`,
           height: `${virtualRow.size}px`,
+          transform: `translate3d(0, ${virtualRow.start}px, 0)`,
         }"
       >
-        <template v-if="chatsStore.chatsList[virtualRow.index]">
-          <div
-            class="chat-item"
-            @click="
-              openChat(chatsStore.chatsList[virtualRow.index]!.character.id)
+        <div
+          v-if="store.chatsList[virtualRow.index]"
+          class="chat-item"
+          @click="openChat(store.chatsList[virtualRow.index]!.character.id)"
+        >
+          <img
+            :src="
+              store.chatsList[virtualRow.index]!.character.photo ||
+              '/default-avatar.png'
             "
-          >
-            <img
-              :src="
-                chatsStore.chatsList[virtualRow.index]!.character.photo ||
-                '/default-avatar.png'
-              "
-              class="avatar"
-            />
-            <div class="chat-info">
-              <div class="name">
-                {{ chatsStore.chatsList[virtualRow.index]!.character.name }}
-              </div>
-              <div class="last-message">
-                {{
-                  chatsStore.chatsList[virtualRow.index]!.last_message
-                    ?.content || "Нет сообщений"
-                }}
-              </div>
+            :alt="store.chatsList[virtualRow.index]!.character.name"
+            class="avatar"
+            loading="lazy"
+            decoding="async"
+          />
+          <div class="chat-info">
+            <div class="name">
+              {{ store.chatsList[virtualRow.index]!.character.name }}
+            </div>
+            <div class="last-message">
+              {{
+                store.chatsList[virtualRow.index]!.last_message?.content ||
+                "Начните диалог..."
+              }}
             </div>
           </div>
-        </template>
+        </div>
       </div>
     </div>
 
-    <div
-      v-if="chatsStore.chatsNextCursor && chatsStore.isChatsLoading"
-      class="bottom-loader"
-    >
+    <div v-if="store.isChatsLoading" class="bottom-loader">
       <div class="spinner"></div>
     </div>
   </div>
@@ -112,7 +107,8 @@ watch(
   height: 100%;
   width: 100%;
   overflow-y: auto;
-  padding: 16px;
+  overscroll-behavior-y: contain;
+  padding: 14px;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -126,16 +122,17 @@ watch(
   top: 0;
   left: 0;
   width: 100%;
-  padding-bottom: 12px;
+  padding-bottom: 10px;
 }
 
 .chat-item {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px;
-  background-color: rgba(255, 255, 255, 0.05);
-  border-radius: 12px;
+  padding: 12px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
   cursor: pointer;
   height: 100%;
   box-sizing: border-box;
@@ -146,6 +143,7 @@ watch(
   height: 48px;
   border-radius: 50%;
   object-fit: cover;
+  flex-shrink: 0;
 }
 
 .chat-info {
@@ -154,37 +152,39 @@ watch(
 }
 
 .name {
-  font-weight: 600;
-  font-size: 16px;
-  color: #fff;
+  font-weight: 700;
+  font-size: 15px;
+  color: var(--text-primary);
+  margin-bottom: 2px;
 }
 
 .last-message {
-  font-size: 14px;
-  color: #8e8e93;
+  font-size: 13px;
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .status-message {
-  color: #8e8e93;
+  color: var(--text-secondary);
   text-align: center;
-  padding-top: 50px;
+  padding-top: 56px;
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 .bottom-loader {
   display: flex;
   justify-content: center;
   padding: 20px 0;
-  margin-bottom: 90px;
 }
 
 .spinner {
-  width: 20px;
-  height: 20px;
-  border: 2px solid rgba(255, 255, 255, 0.2);
-  border-top-color: #007aff;
+  width: 22px;
+  height: 22px;
+  border: 2.5px solid rgba(255, 255, 255, 0.16);
+  border-top-color: var(--accent-primary);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }

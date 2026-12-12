@@ -84,73 +84,162 @@ const openAuthor = () => {
 </script>
 
 <template>
-  <div class="preview-page" v-if="character">
-    <div class="hero-section">
-      <img :src="character.photo || '/default-avatar.png'" class="hero-image" />
-      <div class="hero-overlay"></div>
+  <div class="preview-page">
+    <div class="cosmic-backdrop" aria-hidden="true"></div>
 
-      <button class="close-btn" @click="router.back()">
-        <i-local-arrow-left style="transform: rotate(0deg)" />
-      </button>
-    </div>
+    <header class="floating-header">
+      <div class="floating-header-inner">
+        <button class="back-btn" @click="router.back()" aria-label="Назад">
+          <i-local-arrow-left />
+        </button>
 
-    <div class="content-section">
-      <div class="main-info">
-        <h1 class="character-name">{{ character.name }}</h1>
-        <div class="divider-line"></div>
-        <div v-if="moderationBanner" :class="['moderation-banner', moderationBanner.cls]">
-          {{ moderationBanner.text }}
-        </div>
-        <div class="description-scroll">
-          <p class="tagline">
-            {{
-              character.user_story ||
-              character.tagline ||
-              "Этот персонаж пока не рассказал свою историю..."
-            }}
-          </p>
-        </div>
+        <button
+          v-if="character"
+          class="like-pill"
+          :class="{ active: character.is_favorite }"
+          @click="charStore.toggleLike(character.id)"
+        >
+          <i-local-heart class="heart-icon" />
+          <span>{{ character.likes_count }}</span>
+        </button>
+      </div>
+    </header>
+
+    <div v-if="character" class="preview-body">
+      <div class="hero-section">
+        <img
+          :src="character.photo || '/default-avatar.png'"
+          :alt="character.name"
+          class="hero-image"
+        />
+        <div class="hero-overlay"></div>
       </div>
 
-      <footer class="footer-actions">
-        <div class="author-info" @click="openAuthor">
-          <span class="created-by">Создатель:</span>
-          <span class="author-name"
-            >@{{ character.author_name || "Система" }}</span
+      <div class="content-section">
+        <div class="main-info">
+          <h1 class="character-name">{{ character.name }}</h1>
+          <div class="divider-line"></div>
+
+          <div
+            v-if="moderationBanner"
+            :class="['moderation-banner', moderationBanner.cls]"
           >
+            {{ moderationBanner.text }}
+          </div>
+
+          <div class="description-scroll">
+            <p class="tagline">
+              {{
+                character.user_story ||
+                character.tagline ||
+                "Этот персонаж пока не рассказал свою историю..."
+              }}
+            </p>
+          </div>
         </div>
 
-        <div class="button-stack">
-          <button class="btn-primary" @click="startChat">
-            Чат с персонажем
-          </button>
-        </div>
-      </footer>
+        <footer class="footer-actions">
+          <div class="author-info" @click="openAuthor">
+            <span class="created-by">Создатель:</span>
+            <span class="author-name"
+              >@{{ character.author_name || "Система" }}</span
+            >
+          </div>
+
+          <button class="btn-primary" @click="startChat">Начать чат →</button>
+        </footer>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
 .preview-page {
+  position: relative;
   height: 100vh;
   height: 100dvh;
-  background: #09090b;
-  color: white;
+  width: 100%;
+  background: var(--bg-base);
+  color: var(--text-primary);
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+}
 
+.floating-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding-top: env(safe-area-inset-top);
+  z-index: 20;
+  pointer-events: none;
+}
+
+.floating-header-inner {
+  height: var(--header-height);
+  padding: 0 16px;
   width: 100%;
   max-width: var(--app-max-width);
   margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.back-btn,
+.like-pill {
+  pointer-events: auto;
+  height: 36px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-chrome);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.back-btn {
+  width: 36px;
+}
+
+.like-pill {
+  padding: 0 12px;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.heart-icon {
+  width: 14px;
+  height: 14px;
+  fill: transparent;
+  stroke: currentColor;
+  stroke-width: 2px;
+}
+.like-pill.active .heart-icon {
+  fill: #ff4d6d;
+  stroke: #ff4d6d;
+}
+
+.preview-body {
   position: relative;
-  border-left: 1px solid rgba(255, 255, 255, 0.03);
-  border-right: 1px solid rgba(255, 255, 255, 0.03);
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: var(--app-max-width);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
 }
 
 .hero-section {
   position: relative;
-  height: 45vh;
+  height: 44vh;
+  flex-shrink: 0;
   width: 100%;
 }
 
@@ -165,36 +254,19 @@ const openAuthor = () => {
   inset: 0;
   background: linear-gradient(
     to bottom,
-    transparent 0%,
-    rgba(9, 9, 11, 0.4) 60%,
-    rgba(9, 9, 11, 1) 100%
+    rgba(11, 10, 20, 0.25) 0%,
+    rgba(11, 10, 20, 0.4) 55%,
+    var(--bg-base) 100%
   );
-}
-
-.close-btn {
-  position: absolute;
-  top: calc(20px + env(safe-area-inset-top));
-  left: 20px;
-  width: 40px;
-  height: 40px;
-  border-radius: 14px;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(10px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: white;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  z-index: 10;
 }
 
 .content-section {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 0 24px;
-  margin-top: -20px;
+  padding: 0 20px;
+  margin-top: -24px;
   position: relative;
   z-index: 5;
 }
@@ -202,46 +274,43 @@ const openAuthor = () => {
 .main-info {
   text-align: center;
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
 .character-name {
-  font-size: 34px;
+  font-size: 30px;
   font-weight: 900;
-  letter-spacing: -1px;
-  margin-bottom: 15px;
-  background: linear-gradient(to bottom, #fff, #a1a1aa);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  letter-spacing: -0.6px;
+  margin-bottom: 12px;
 }
 
 .divider-line {
-  width: 40px;
+  width: 44px;
   height: 4px;
-  background: #7b61ff;
+  background: var(--accent-gradient);
   border-radius: 2px;
-  margin: 0 auto 25px;
+  margin: 0 auto 18px;
 }
 
 .description-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 0 10px;
+  overscroll-behavior-y: contain;
+  padding: 0 6px;
 }
 
 .tagline {
-  font-size: 17px;
-  line-height: 1.6;
-  color: #d4d4d8;
-  font-weight: 400;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--text-secondary);
 }
 
 .footer-actions {
   flex-shrink: 0;
-  padding: 20px 0 calc(20px + env(safe-area-inset-bottom));
-  background: #09090b;
+  padding: 16px 0 calc(20px + env(safe-area-inset-bottom));
 }
 
 .author-info {
@@ -249,69 +318,45 @@ const openAuthor = () => {
   justify-content: center;
   align-items: center;
   gap: 6px;
-  margin-bottom: 25px;
+  margin-bottom: 16px;
   cursor: pointer;
-  opacity: 0.8;
 }
 
 .created-by {
   font-size: 13px;
-  color: #71717a;
+  color: var(--text-muted);
 }
 
 .author-name {
   font-size: 13px;
   font-weight: 700;
-  color: #7b61ff;
-}
-
-.button-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  color: var(--accent-primary);
 }
 
 .btn-primary {
   width: 100%;
-  padding: 18px;
-  border-radius: 20px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
   border: none;
-  background: linear-gradient(135deg, #7b61ff 0%, #6366f1 100%);
-  color: white;
-  font-size: 17px;
+  background: var(--accent-gradient);
+  color: #fff;
+  font-size: 16px;
   font-weight: 800;
-  box-shadow: 0 10px 20px rgba(123, 97, 255, 0.3);
+  box-shadow: 0 8px 22px var(--accent-glow);
   cursor: pointer;
-  transition: transform 0.1s;
+  transition: transform 0.12s ease;
 }
 
 .btn-primary:active {
   transform: scale(0.98);
 }
 
-.btn-secondary {
-  width: 100%;
-  padding: 14px;
-  border-radius: 18px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.05);
-  color: white;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.btn-secondary:active {
-  background: rgba(255, 255, 255, 0.1);
-}
-
 .moderation-banner {
-  margin: 0 auto 16px;
+  margin: 0 auto 14px;
   padding: 10px 14px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   font-size: 13px;
   line-height: 1.4;
-  max-width: 100%;
 }
 .moderation-banner.pending {
   background: rgba(217, 119, 6, 0.18);
@@ -319,9 +364,9 @@ const openAuthor = () => {
   color: #fcd34d;
 }
 .moderation-banner.private {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  color: #d4d4d8;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
 }
 .moderation-banner.rejected {
   background: rgba(220, 38, 38, 0.18);

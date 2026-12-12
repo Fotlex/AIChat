@@ -1,44 +1,7 @@
-<template>
-  <button class="tariff-card" @click="onCardClick">
-    <div v-if="hasDiscount" class="discount-badge">
-      -{{ tariff.discount_percent }}%
-    </div>
-    <div v-if="isPopular" class="popular-badge">Популярное</div>
-
-    <div class="tariff-card__content">
-      <div v-if="tariff.photo" class="tariff-card__image-wrapper">
-        <img
-          :src="tariff.photo"
-          :alt="tariff.name"
-          class="tariff-card__image"
-        />
-      </div>
-      <div class="tariff-card__reward">
-        <span class="tariff-card__amount">{{
-          tariff.reward.toLocaleString("ru-RU")
-        }}</span>
-        <span class="tariff-card__currency">монет</span>
-      </div>
-    </div>
-
-    <div class="tariff-card__footer">
-      <span v-if="hasDiscount" class="tariff-card__old-price">
-        {{ tariff.original_cost!.toLocaleString("ru-RU") }}
-        {{ currencySymbol }}
-      </span>
-      <span class="tariff-card__price">
-        {{ tariff.cost.toLocaleString("ru-RU") }} {{ currencySymbol }}
-      </span>
-      <span class="tariff-card__arrow">→</span>
-    </div>
-  </button>
-</template>
-
 <script setup lang="ts">
-import { computed } from "vue";
 import type { Tariff } from "@/types";
 
-const props = defineProps<{
+defineProps<{
   tariff: Tariff;
   isPopular?: boolean;
 }>();
@@ -46,22 +9,42 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "select", tariff: Tariff): void;
 }>();
-
-const currencySymbol = computed(() =>
-  props.tariff.currency === "XTR" ? "⭐" : "₽",
-);
-
-const hasDiscount = computed(
-  () =>
-    Boolean(props.tariff.discount_percent && props.tariff.discount_percent > 0) &&
-    props.tariff.original_cost !== undefined &&
-    props.tariff.original_cost > props.tariff.cost,
-);
-
-function onCardClick() {
-  emit("select", props.tariff);
-}
 </script>
+
+<template>
+  <button class="tariff-card" @click="emit('select', tariff)">
+    <span v-if="tariff.discount_percent" class="discount-badge">
+      -{{ tariff.discount_percent }}%
+    </span>
+    <span v-if="isPopular" class="popular-badge">Выгодно</span>
+
+    <div class="tariff-card__content">
+      <div class="tariff-card__image-wrapper">
+        <img
+          :src="tariff.photo || '/default-crystal.png'"
+          :alt="tariff.name"
+          class="tariff-card__image"
+          loading="lazy"
+        />
+      </div>
+
+      <div class="tariff-card__reward">
+        <span class="tariff-card__amount">{{ tariff.reward }}</span>
+        <span class="tariff-card__currency">💎</span>
+      </div>
+    </div>
+
+    <div class="tariff-card__footer">
+      <span v-if="tariff.original_cost" class="tariff-card__old-price">
+        {{ tariff.original_cost }} {{ tariff.currency === "XTR" ? "⭐" : "₽" }}
+      </span>
+      <span class="tariff-card__price">
+        {{ tariff.cost }} {{ tariff.currency === "XTR" ? "⭐" : "₽" }}
+      </span>
+      <span class="tariff-card__arrow">→</span>
+    </div>
+  </button>
+</template>
 
 <style scoped>
 .tariff-card {
@@ -73,46 +56,32 @@ function onCardClick() {
   width: 100%;
   height: 100%;
   padding: 16px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(10px);
-  color: #fff;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
   text-align: center;
   cursor: pointer;
-  font-family:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
-    sans-serif;
-
+  font-family: inherit;
   transition:
-    transform 0.2s ease,
-    box-shadow 0.2s ease,
-    border-color 0.2s ease,
-    background 0.2s ease;
-}
-
-.tariff-card:hover {
-  transform: translateY(-2px);
-  border-color: rgba(0, 122, 255, 0.5);
-  background: rgba(255, 255, 255, 0.08);
-  box-shadow: 0 8px 20px rgba(0, 122, 255, 0.15);
+    transform 0.15s ease,
+    border-color 0.2s ease;
 }
 
 .tariff-card:active {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .discount-badge {
   position: absolute;
   top: 10px;
   left: 10px;
-  background: linear-gradient(135deg, #ff3b30, #ff6b6b);
+  background: linear-gradient(135deg, #ef4444, #ec4899);
   color: #fff;
   font-size: 11px;
   font-weight: 800;
   padding: 3px 8px;
-  border-radius: 8px;
-  box-shadow: 0 2px 8px rgba(255, 59, 48, 0.35);
+  border-radius: var(--radius-pill);
   z-index: 2;
 }
 
@@ -121,7 +90,7 @@ function onCardClick() {
   top: 16px;
   right: -32px;
   transform: rotate(45deg);
-  background-color: #34c759;
+  background: var(--accent-gradient);
   color: white;
   padding: 4px 0;
   width: 120px;
@@ -130,7 +99,6 @@ function onCardClick() {
   font-weight: 800;
   letter-spacing: 0.5px;
   text-transform: uppercase;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
   z-index: 2;
 }
 
@@ -151,7 +119,6 @@ function onCardClick() {
   height: 100%;
   object-fit: cover;
   border-radius: 12px;
-  background: transparent;
 }
 
 .tariff-card__reward {
@@ -160,12 +127,13 @@ function onCardClick() {
 
 .tariff-card__amount {
   font-size: 28px;
-  font-weight: 700;
+  font-weight: 800;
 }
 
 .tariff-card__currency {
   font-size: 14px;
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--crystal);
+  margin-left: 4px;
 }
 
 .tariff-card__footer {
@@ -181,27 +149,19 @@ function onCardClick() {
 .tariff-card__old-price {
   font-size: 13px;
   font-weight: 500;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--text-muted);
   text-decoration: line-through;
 }
 
 .tariff-card__price {
   font-size: 17px;
-  font-weight: 600;
-  color: #fff;
+  font-weight: 700;
+  color: var(--text-primary);
 }
 
 .tariff-card__arrow {
-  font-size: 18px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.4);
-  transition:
-    transform 0.2s ease,
-    color 0.2s ease;
-}
-
-.tariff-card:hover .tariff-card__arrow {
-  transform: translateX(4px);
-  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--accent-primary);
 }
 </style>

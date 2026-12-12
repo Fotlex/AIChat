@@ -49,7 +49,9 @@ onMounted(async () => {
 });
 
 const onCodeInput = (e: Event) => {
-  const val = (e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 6);
+  const val = (e.target as HTMLInputElement).value
+    .replace(/\D/g, "")
+    .slice(0, 6);
   code.value = val;
 };
 
@@ -71,6 +73,7 @@ const handleWebLogin = async () => {
 
 <template>
   <div class="auth-wrapper">
+    <div class="cosmic-backdrop" aria-hidden="true"></div>
     <div class="auth-card">
       <div class="logo">
         <i-local-crystal class="logo-icon" />
@@ -87,7 +90,8 @@ const handleWebLogin = async () => {
 
       <div v-else class="web-login">
         <p class="subtitle">
-          Войдите через Telegram, чтобы синхронизировать баланс, чаты и персонажей.
+          Войдите через Telegram, чтобы синхронизировать баланс, чаты и
+          персонажей.
         </p>
 
         <a
@@ -100,7 +104,8 @@ const handleWebLogin = async () => {
           1. Получить код в Telegram-боте
         </a>
         <p v-else class="hint-text">
-          Отправьте команду <code>/login</code> нашему Telegram-боту, чтобы получить код.
+          Отправьте команду <code>/login</code> нашему Telegram-боту, чтобы
+          получить код.
         </p>
 
         <form class="code-form" @submit.prevent="handleWebLogin">
@@ -133,25 +138,29 @@ const handleWebLogin = async () => {
 
 <style scoped>
 .auth-wrapper {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   min-height: 100vh;
+  min-height: 100dvh;
   width: 100vw;
   padding: 16px;
-  background: linear-gradient(160deg, #4c2a4e 0%, #2c2c40 100%);
+  background: var(--bg-base);
 }
 .auth-card {
-  background-color: rgba(26, 26, 26, 0.95);
-  backdrop-filter: blur(10px);
+  position: relative;
+  z-index: 1;
+  background: var(--bg-chrome);
+  backdrop-filter: blur(12px);
   padding: 28px 24px;
-  border-radius: 20px;
+  border-radius: var(--radius-lg);
   width: 100%;
   max-width: 400px;
   text-align: center;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-  border: 1px solid rgba(80, 80, 80, 0.5);
-  color: white;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
 }
 .logo {
   display: flex;
@@ -163,7 +172,7 @@ const handleWebLogin = async () => {
 .logo-icon {
   width: 32px;
   height: 32px;
-  color: #81b2ff;
+  color: var(--crystal);
 }
 .status-container {
   min-height: 80px;
@@ -181,7 +190,7 @@ const handleWebLogin = async () => {
   width: 30px;
   height: 30px;
   border: 3px solid rgba(255, 255, 255, 0.1);
-  border-top-color: #7b61ff;
+  border-top-color: var(--accent-primary);
   border-radius: 50%;
   animation: spin 1s linear infinite;
 }
@@ -192,27 +201,23 @@ const handleWebLogin = async () => {
 }
 .subtitle {
   font-size: 14px;
-  color: #b4b4be;
+  color: var(--text-secondary);
   line-height: 1.45;
 }
 .tg-bot-btn {
   display: block;
   width: 100%;
   padding: 14px;
-  border-radius: 14px;
+  border-radius: var(--radius-md);
   background: #2481cc;
   color: #fff;
   font-weight: 700;
   font-size: 15px;
   text-decoration: none;
-  transition: opacity 0.2s;
-}
-.tg-bot-btn:hover {
-  opacity: 0.92;
 }
 .hint-text {
   font-size: 13px;
-  color: #b4b4be;
+  color: var(--text-secondary);
 }
 .code-form {
   display: flex;
@@ -222,16 +227,16 @@ const handleWebLogin = async () => {
 }
 .code-label {
   font-size: 13px;
-  color: #8e8e93;
+  color: var(--text-muted);
   font-weight: 600;
 }
 .code-input {
   width: 100%;
   padding: 14px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  background: rgba(255, 255, 255, 0.06);
-  color: #fff;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
   font-size: 24px;
   font-weight: 700;
   letter-spacing: 8px;
@@ -239,14 +244,14 @@ const handleWebLogin = async () => {
   outline: none;
 }
 .code-input:focus {
-  border-color: #7b61ff;
+  border-color: var(--accent-primary);
 }
 .submit-btn {
   width: 100%;
   padding: 14px;
-  border-radius: 14px;
+  border-radius: var(--radius-md);
   border: none;
-  background: linear-gradient(135deg, #7b61ff, #6366f1);
+  background: var(--accent-gradient);
   color: #fff;
   font-size: 16px;
   font-weight: 700;
@@ -257,7 +262,7 @@ const handleWebLogin = async () => {
   cursor: not-allowed;
 }
 .error-text {
-  color: #ff4d4d;
+  color: var(--danger);
   font-size: 14px;
 }
 @keyframes spin {

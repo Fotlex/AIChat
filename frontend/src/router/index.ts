@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from "vue-router";
 import LoginView from "@/views/LoginView.vue";
-import { useAuthStore } from "@/store/auth"
+import { useAuthStore } from "@/store/auth";
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -33,13 +33,13 @@ const router = createRouter({
       path: "/create",
       name: "create",
       component: () => import("@/views/CreateView.vue"),
-      meta: { layout: "DefaultLayout", title: "Создание героя" },
+      meta: { layout: "BlankLayout" },
     },
     {
       path: "/store",
       name: "store",
       component: () => import("@/views/StoreView.vue"),
-      meta: { layout: "DefaultLayout", title: "Магазин" },
+      meta: { layout: "DefaultLayout", title: "Маркет" },
     },
     {
       path: "/profile/:id",
@@ -51,7 +51,7 @@ const router = createRouter({
       path: "/settings",
       name: "settings",
       component: () => import("@/views/SettingsView.vue"),
-      meta: { layout: "DefaultLayout", title: "Настройки" },
+      meta: { layout: "DefaultLayout", title: "Профиль" },
     },
     {
       path: "/chat/:id",

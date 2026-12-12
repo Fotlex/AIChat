@@ -22,10 +22,7 @@ def validate_telegram_token(request: HttpRequest) -> bool:
     if not token:
         return False
 
-    if not secrets.compare_digest(token, secret):
-        return False
-
-    return True
+    return secrets.compare_digest(token, secret)
 
 
 @csrf_exempt
