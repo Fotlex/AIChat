@@ -1,14 +1,14 @@
 import apiClient from "./apiClient";
+import { runWithStub } from "./stubs";
 import type {
   Character,
+  CharacterGender,
   CharactersFeedResponse,
   GenderFilter,
+  ModerationStatus,
   SortOption,
   TabFilter,
-  ModerationStatus,
 } from "@/types";
-
-const USE_MOCK_FALLBACK = false;
 
 export interface FetchCharactersParams {
   tab: TabFilter;
@@ -20,11 +20,23 @@ export interface FetchCharactersParams {
 
 export interface CreateCharacterPayload {
   name: string;
-  gender: "M" | "F";
+  gender: CharacterGender;
   tagline: string;
+  user_story: string;
   system_prompt: string;
   greeting_message: string;
   avatar: string | null;
+  is_public: boolean;
+}
+
+export interface UpdateCharacterPayload {
+  name: string;
+  gender: CharacterGender;
+  tagline: string;
+  user_story: string;
+  system_prompt: string;
+  greeting_message: string;
+  avatar?: string | null;
   is_public: boolean;
 }
 
@@ -59,10 +71,6 @@ export const getCharacters = async (
   }
   if (params.cursor) {
     query.cursor = params.cursor;
-  }
-
-  if (USE_MOCK_FALLBACK) {
-    return getCharactersMock(params);
   }
 
   const response = await apiClient.get<CharactersFeedResponse>("/characters/", {
@@ -104,51 +112,40 @@ export const createCharacterApi = async (
   return response.data;
 };
 
-async function getCharactersMock(
-  params: FetchCharactersParams,
-): Promise<CharactersFeedResponse> {
-  const sample: Character[] = [
-    {
-      id: 101,
-      name: "Аврора",
-      gender: "F",
-      tagline: "Киберпанк-хакер из Нео-Токио",
-      user_story: "Знает все секреты корпорации и ищет напарника на одну ночь.",
-      photo: null,
-      author_id: 0,
-      author_name: "LunaAI",
-      likes_count: 1420,
-      is_favorite: false,
-      greeting_message: "Подключайся к моей сети, пока нас не отследили.",
-      chat_id: null,
-      moderation_status: "approved",
+// TODO(backend): implement PATCH /api/v1/characters/<id>/
+export const updateCharacterApi = async (
+  id: number,
+  data: UpdateCharacterPayload,
+): Promise<Partial<Character>> => {
+  return runWithStub<Partial<Character>>(
+    async () => {
+      const response = await apiClient.patch<Character>(
+        `/characters/${id}/`,
+        data,
+      );
+      return response.data;
     },
-    {
-      id: 102,
-      name: "Данте",
-      gender: "M",
-      tagline: "Ночной детектив с секретом",
-      user_story: "Расследует дела, за которые не берётся полиция.",
-      photo: null,
-      author_id: 0,
-      author_name: "LunaAI",
-      likes_count: 980,
-      is_favorite: false,
-      greeting_message: "Ты вовремя. У меня как раз остыл кофе.",
-      chat_id: null,
-      moderation_status: "approved",
+    () => ({
+      id,
+      name: data.name,
+      gender: data.gender,
+      tagline: data.tagline,
+      user_story: data.user_story,
+      system_prompt: data.system_prompt,
+      greeting_message: data.greeting_message,
+      is_public: data.is_public,
+      moderation_status: data.is_public ? "pending" : "private",
+      ...(data.avatar ? { photo: data.avatar } : {}),
+    }),
+  );
+};
+
+// TODO(backend): implement DELETE /api/v1/characters/<id>/
+export const deleteCharacterApi = async (id: number): Promise<void> => {
+  return runWithStub<void>(
+    async () => {
+      await apiClient.delete(`/characters/${id}/`);
     },
-  ];
-  const filtered =
-    params.gender === "all"
-      ? sample
-      : sample.filter((c) => c.gender === params.gender);
-  return {
-    items: filtered,
-    next_cursor: null,
-    featured_list:
-      params.tab === "all" && params.sort === "popular" && !params.cursor
-        ? filtered.slice(0, 4)
-        : [],
-  };
-}
+    () => undefined,
+  );
+};

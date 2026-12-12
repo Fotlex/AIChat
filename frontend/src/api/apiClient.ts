@@ -52,7 +52,11 @@ apiClient.interceptors.response.use(
 
     const originalRequest = error.config;
 
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (
+      error.response?.status === 401 &&
+      originalRequest &&
+      !originalRequest._retry
+    ) {
       originalRequest._retry = true;
       const authStore = useAuthStore();
       const newAccess = await authStore.refreshAccessToken();
@@ -62,7 +66,9 @@ apiClient.interceptors.response.use(
         return apiClient(originalRequest);
       }
 
-      router.push("/login");
+      if (router.currentRoute.value.name !== "login") {
+        router.push("/login");
+      }
     }
 
     return Promise.reject(error);

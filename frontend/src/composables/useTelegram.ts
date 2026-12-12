@@ -2,8 +2,14 @@ export type InvoiceStatus = "paid" | "cancelled" | "failed" | "pending";
 
 export interface TelegramWebApp {
   initData?: string;
+  ready?: () => void;
+  expand?: () => void;
   openTelegramLink(url: string): void;
   openInvoice(url: string, callback?: (status: InvoiceStatus) => void): void;
+  HapticFeedback?: {
+    impactOccurred: (style: "light" | "medium" | "heavy") => void;
+    notificationOccurred: (type: "error" | "success" | "warning") => void;
+  };
 }
 
 declare global {
@@ -40,9 +46,22 @@ export function useTelegram() {
     });
   };
 
+  const haptic = (style: "light" | "medium" | "success" = "light") => {
+    try {
+      if (style === "success") {
+        tg?.HapticFeedback?.notificationOccurred("success");
+      } else {
+        tg?.HapticFeedback?.impactOccurred(style);
+      }
+    } catch {
+      // ignore on unsupported clients
+    }
+  };
+
   return {
     openLink,
     openInvoice,
+    haptic,
     isAvailable: !!tg,
     isTelegramMiniApp,
   };

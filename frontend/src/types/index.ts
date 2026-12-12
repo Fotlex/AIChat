@@ -3,6 +3,7 @@ export type CharacterGender = "M" | "F";
 export type GenderFilter = "all" | CharacterGender;
 export type TabFilter = "all" | "favorites" | "my";
 export type SortOption = "popular" | "recent";
+export type MyStatusFilter = "all" | ModerationStatus;
 
 export interface Character {
   id: number;
@@ -21,6 +22,7 @@ export interface Character {
   is_public?: boolean;
   moderation_status?: ModerationStatus;
   moderation_comment?: string;
+  system_prompt?: string;
 }
 
 export interface CharactersFeedResponse {
@@ -34,6 +36,13 @@ export interface ActiveDiscount {
   discount_percent: number;
 }
 
+export interface LlmModel {
+  id: number;
+  name: string;
+  cost_per_request: number;
+  description?: string;
+}
+
 export interface User {
   id: number;
   username: string | null;
@@ -42,6 +51,26 @@ export interface User {
   referrals_count?: number;
   can_claim_daily_bonus?: boolean;
   active_discount?: ActiveDiscount | null;
+}
+
+export interface SettingsInfoResponse {
+  user: {
+    id?: number;
+    username: string | null;
+    preferred_llm_id: number | null;
+    referrals_count: number;
+    active_discount?: ActiveDiscount | null;
+  };
+  llms: LlmModel[];
+  my_characters: Character[];
+}
+
+export interface AuthorProfileResponse {
+  user: {
+    id: number;
+    username: string | null;
+  };
+  characters: Character[];
 }
 
 export interface Tariff {
@@ -74,6 +103,7 @@ export interface Message {
   created_at: string;
   is_pending?: boolean;
   is_error?: boolean;
+  is_streaming?: boolean;
 }
 
 export interface Chat {
@@ -95,3 +125,7 @@ export interface PaginatedResponse<T> {
   next_cursor: string | null;
   items: T[];
 }
+
+export type AppTheme = "atelier" | "aurora" | "velvet" | "paper";
+export type ChatFont = "system" | "serif" | "mono";
+export type ChatFontSize = "sm" | "md" | "lg";

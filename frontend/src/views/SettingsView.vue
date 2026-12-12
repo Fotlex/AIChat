@@ -2,21 +2,23 @@
 import { ref, onMounted, computed } from "vue";
 import { useUserStore } from "@/store/user";
 import { useAuthStore } from "@/store/auth";
-import { useTariffStore } from "@/store/tariff";
-import { usePreferencesStore } from "@/store/preferences";
+import { THEME_META, usePreferencesStore } from "@/store/preferences";
 import { useTelegram } from "@/composables/useTelegram";
-import { updatePreferredLLm, redeemPromocode } from "@/api/userApi";
+import { useToast } from "@/composables/useToast";
 import router from "@/router";
+import AppIcon from "@/components/ui/AppIcon.vue";
+import CurrencyBadge from "@/components/ui/CurrencyBadge.vue";
+import CurrencyMark from "@/components/ui/CurrencyMark.vue";
+import PromoModal from "@/components/ui/PromoModal.vue";
 
 const userStore = useUserStore();
 const authStore = useAuthStore();
-const tariffStore = useTariffStore();
 const prefs = usePreferencesStore();
 const { openLink } = useTelegram();
+const { showToast } = useToast();
 
 const isModelsExpanded = ref(false);
-const promoCode = ref("");
-const promoStatus = ref({ text: "", isError: false });
+const isPromoOpen = ref(false);
 const copyStatus = ref("Скопировать");
 
 const isLoading = computed(() => !userStore.isSettingsLoaded);
@@ -27,35 +29,25 @@ const referralLink = computed(() => {
   return userId && base ? `${base}?startapp=ref_${userId}` : "";
 });
 
-const selectedModel = computed(() => {
-  return (
-    userStore.llms.find(
-      (l) => l.id === userStore.currentUser?.preferred_llm_id,
-    ) || null
-  );
-});
-
 const copyToClipboard = async () => {
   if (!referralLink.value) return;
-
   try {
     await navigator.clipboard.writeText(referralLink.value);
-    copyStatus.value = "Скопировано✅";
+    copyStatus.value = "Готово";
+    showToast("Реферальная ссылка скопирована", "success");
     setTimeout(() => {
       copyStatus.value = "Скопировать";
     }, 2000);
   } catch {
-    copyStatus.value = "Ошибка ❌";
+    showToast("Не удалось скопировать", "error");
   }
 };
 
 const shareReferralLink = () => {
   if (!referralLink.value) return;
-
   const baseUrl = "https://t.me/share/url";
   const urlParam = `url=${encodeURIComponent(referralLink.value)}`;
-  const textParam = `text=${encodeURIComponent("Присоединяйся к AIChat по моей ссылке! 💎")}`;
-
+  const textParam = `text=${encodeURIComponent("Присоединяйся к AIChat по моей ссылке!")}`;
   openLink(`${baseUrl}?${urlParam}&${textParam}`);
 };
 
@@ -64,37 +56,9 @@ onMounted(() => {
   authStore.fetchWebConfig();
 });
 
-const toggleModels = () => {
-  isModelsExpanded.value = !isModelsExpanded.value;
-};
-
 const handleModelChange = async (id: number) => {
-  if (userStore.currentUser) {
-    userStore.currentUser.preferred_llm_id = id;
-  }
-  await updatePreferredLLm(id);
-  isModelsExpanded.value = false;
-};
-
-const handleRedeem = async () => {
-  if (!promoCode.value.trim()) return;
-  try {
-    const res = await redeemPromocode(promoCode.value);
-    promoStatus.value = { text: res.message, isError: false };
-    promoCode.value = "";
-    if (res.reward > 0) {
-      await userStore.fetchUser();
-    }
-    if (res.discount_percent > 0) {
-      await userStore.loadSettingsInfo(true);
-      await tariffStore.loadTariffs(true);
-    }
-  } catch (e: any) {
-    promoStatus.value = {
-      text: e.response?.data?.error || "Ошибка",
-      isError: true,
-    };
-  }
+  const ok = await userStore.selectLlm(id);
+  if (ok) isModelsExpanded.value = false;
 };
 
 const openProfile = () => {
@@ -118,35 +82,129 @@ const logout = async () => {
       <div class="spinner"></div>
     </div>
 
-    <div v-else class="settings-content">
-      <div class="settings-group">
-        <div class="group-title">Аккаунт</div>
-        <div class="profile-card" @click="openProfile">
-          <div class="avatar-circle">
-            {{ userStore.currentUser?.username?.[0]?.toUpperCase() || "?" }}
-          </div>
-          <div class="profile-main">
-            <div class="user-header">
-              <div class="username">@{{ userStore.currentUser?.username }}</div>
-              <div class="balance-tag">
-                <span>{{ userStore.balance }} 💎</span>
+    <div v-else class="settings-grid">
+      <!-- Left column on desktop -->
+      <div class="settings-col">
+        <section class="settings-group">
+          <div class="group-title">Аккаунт</div>
+          <button type="button" class="profile-card" @click="openProfile">
+            <div class="avatar-circle">
+              {{ userStore.currentUser?.username?.[0]?.toUpperCase() || "?" }}
+            </div>
+            <div class="profile-main">
+              <div class="username">
+                @{{ userStore.currentUser?.username || "user" }}
+              </div>
+              <div class="sub-link">
+                <span>Открыть профиль и героев</span>
+                <AppIcon name="chevron-right" :size="14" />
               </div>
             </div>
-            <div class="open-profile-btn">Открыть профиль →</div>
-          </div>
-        </div>
-      </div>
+            <CurrencyBadge :amount="userStore.balance" />
+          </button>
+        </section>
 
-      <div class="settings-group">
-        <div class="group-title">Реферальная программа</div>
-        <div class="referral-card">
-          <div class="ref-stats">
-            <span class="ref-label">Приглашено друзей:</span>
-            <span class="ref-count">{{
-              userStore.currentUser?.referrals_count ?? 0
-            }}</span>
+        <section class="settings-group">
+          <div class="group-title">Награды и промокоды</div>
+          <div class="quick-bento">
+            <button
+              type="button"
+              class="bento-tile"
+              :class="{ highlight: userStore.canClaimBonus }"
+              :disabled="!userStore.canClaimBonus"
+              @click="userStore.claimDailyBonus"
+            >
+              <AppIcon name="gift" :size="18" class="tile-ico" />
+              <div class="tile-title">Ежедневный бонус</div>
+              <div class="tile-sub">
+                {{
+                  userStore.canClaimBonus ? "Забрать +100" : "Получено сегодня"
+                }}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              class="bento-tile"
+              @click="isPromoOpen = true"
+            >
+              <AppIcon name="ticket" :size="18" class="tile-ico" />
+              <div class="tile-title">Промокод</div>
+              <div class="tile-sub">
+                {{
+                  userStore.currentUser?.active_discount
+                    ? `Скидка -${userStore.currentUser.active_discount.discount_percent}%`
+                    : "Баланс или скидка"
+                }}
+              </div>
+            </button>
           </div>
-          <div class="ref-action-zone">
+        </section>
+
+        <section class="settings-group">
+          <div class="group-title">Нейросеть по умолчанию</div>
+          <div class="accordion" :class="{ 'is-open': isModelsExpanded }">
+            <button
+              type="button"
+              class="accordion-header"
+              @click="isModelsExpanded = !isModelsExpanded"
+            >
+              <div class="current-selection">
+                <AppIcon name="cpu" :size="17" class="model-ico" />
+                <span class="model-display-name">
+                  {{ userStore.activeLlm?.name || "Не выбрана" }}
+                </span>
+              </div>
+              <AppIcon
+                name="chevron-down"
+                :size="16"
+                class="chevron"
+                :class="{ rotated: isModelsExpanded }"
+              />
+            </button>
+
+            <div class="accordion-content">
+              <div class="model-options">
+                <button
+                  v-for="llm in userStore.llms"
+                  :key="llm.id"
+                  type="button"
+                  class="model-option-row"
+                  :class="{
+                    'is-selected':
+                      userStore.currentUser?.preferred_llm_id === llm.id,
+                  }"
+                  @click="handleModelChange(llm.id)"
+                >
+                  <div class="option-info">
+                    <div class="option-name">{{ llm.name }}</div>
+                    <div class="option-price">
+                      <span>{{ llm.cost_per_request }}</span>
+                      <CurrencyMark :size="11" />
+                      <span>за сообщение</span>
+                    </div>
+                  </div>
+                  <AppIcon
+                    v-if="userStore.currentUser?.preferred_llm_id === llm.id"
+                    name="check"
+                    :size="16"
+                    class="option-check"
+                  />
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-group">
+          <div class="group-title">Реферальная программа</div>
+          <div class="referral-card">
+            <div class="ref-stats">
+              <span class="ref-label">Приглашено друзей</span>
+              <span class="ref-count">
+                {{ userStore.currentUser?.referrals_count ?? 0 }}
+              </span>
+            </div>
             <input
               type="text"
               readonly
@@ -155,520 +213,635 @@ const logout = async () => {
               @click="(e) => (e.target as HTMLInputElement).select()"
             />
             <div class="ref-buttons">
-              <button class="btn-action copy" @click="copyToClipboard">
-                {{ copyStatus }}
+              <button
+                type="button"
+                class="btn-action copy"
+                @click="copyToClipboard"
+              >
+                <AppIcon name="copy" :size="14" />
+                <span>{{ copyStatus }}</span>
               </button>
-              <button class="btn-action share" @click="shareReferralLink">
-                Поделиться
+              <button
+                type="button"
+                class="btn-action share"
+                @click="shareReferralLink"
+              >
+                <AppIcon name="share" :size="14" />
+                <span>Поделиться</span>
               </button>
             </div>
+            <p class="ref-hint">
+              +100 <CurrencyMark :size="12" /> за каждого приглашённого друга
+            </p>
           </div>
-          <p class="ref-hint">
-            За каждого приглашенного друга вы получаете 100 💎
-          </p>
-        </div>
+        </section>
       </div>
 
-      <div class="settings-group">
-        <div class="group-title">Текущая модель</div>
-        <div class="accordion" :class="{ 'is-open': isModelsExpanded }">
-          <div class="accordion-header" @click="toggleModels">
-            <div class="current-selection">
-              <span class="model-display-name">{{
-                selectedModel?.name || "Не выбрана"
-              }}</span>
+      <!-- Right column on desktop: Live Personalization -->
+      <div class="settings-col">
+        <section class="settings-group">
+          <div class="group-title">Персонализация и стиль чата</div>
+          <div class="prefs-card">
+            <!-- Live Mini Chat Preview -->
+            <div class="live-preview">
+              <div class="preview-bubble ai">
+                <em v-if="prefs.highlightActions" class="preview-action">
+                  смотрит на тебя с улыбкой
+                </em>
+                <span v-else>*смотрит на тебя с улыбкой*</span>
+                <span> Привет! Как тебе такая тема?</span>
+              </div>
+              <div class="preview-bubble user">Выглядит отлично!</div>
             </div>
-            <div class="chevron">
-              <span v-if="!isModelsExpanded">▼</span>
-              <span v-else>▲</span>
-            </div>
-          </div>
 
-          <div class="accordion-content">
-            <div class="model-options">
-              <div
-                v-for="llm in userStore.llms"
-                :key="llm.id"
-                class="model-option-row"
-                :class="{
-                  'is-selected':
-                    userStore.currentUser?.preferred_llm_id === llm.id,
-                }"
-                @click="handleModelChange(llm.id)"
-              >
-                <div class="option-info">
-                  <div class="option-name">{{ llm.name }}</div>
-                  <div class="option-price">
-                    {{ llm.cost_per_request }} 💎 за сообщение
-                  </div>
-                </div>
-                <div
-                  class="option-check"
-                  v-if="userStore.currentUser?.preferred_llm_id === llm.id"
+            <div class="prefs-block">
+              <span class="prefs-label">Тема интерфейса</span>
+              <div class="theme-swatches">
+                <button
+                  v-for="t in THEME_META"
+                  :key="t.id"
+                  type="button"
+                  class="theme-swatch"
+                  :class="{ active: prefs.theme === t.id }"
+                  @click="prefs.theme = t.id"
                 >
-                  <i-local-check />
-                </div>
+                  <span
+                    class="swatch-dot"
+                    :style="{
+                      background: t.bg,
+                      borderColor: t.accent,
+                    }"
+                  >
+                    <span
+                      class="swatch-core"
+                      :style="{ background: t.accent }"
+                    ></span>
+                  </span>
+                  <span class="swatch-label">{{ t.label }}</span>
+                </button>
               </div>
             </div>
-          </div>
-        </div>
-      </div>
 
-      <div class="settings-group">
-        <div class="group-title">Внешний вид и чат</div>
-        <div class="prefs-card">
-          <div class="prefs-row">
-            <span class="prefs-label">Тема</span>
-            <div class="prefs-pills">
-              <button
-                :class="{ active: prefs.theme === 'luna' }"
-                @click="prefs.theme = 'luna'"
-              >
-                Luna
-              </button>
-              <button
-                :class="{ active: prefs.theme === 'obsidian' }"
-                @click="prefs.theme = 'obsidian'"
-              >
-                Obsidian
-              </button>
-              <button
-                :class="{ active: prefs.theme === 'velvet' }"
-                @click="prefs.theme = 'velvet'"
-              >
-                Velvet
-              </button>
+            <div class="prefs-row">
+              <span class="prefs-label">Шрифт диалогов</span>
+              <div class="prefs-pills">
+                <button
+                  type="button"
+                  :class="{ active: prefs.chatFont === 'system' }"
+                  @click="prefs.chatFont = 'system'"
+                >
+                  Обычный
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: prefs.chatFont === 'serif' }"
+                  @click="prefs.chatFont = 'serif'"
+                >
+                  Книжный
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: prefs.chatFont === 'mono' }"
+                  @click="prefs.chatFont = 'mono'"
+                >
+                  Моно
+                </button>
+              </div>
             </div>
-          </div>
 
-          <div class="prefs-row">
-            <span class="prefs-label">Шрифт чата</span>
-            <div class="prefs-pills">
-              <button
-                :class="{ active: prefs.chatFont === 'system' }"
-                @click="prefs.chatFont = 'system'"
-              >
-                Обычный
-              </button>
-              <button
-                :class="{ active: prefs.chatFont === 'serif' }"
-                @click="prefs.chatFont = 'serif'"
-              >
-                Книжный
-              </button>
-              <button
-                :class="{ active: prefs.chatFont === 'mono' }"
-                @click="prefs.chatFont = 'mono'"
-              >
-                Моно
-              </button>
+            <div class="prefs-row">
+              <span class="prefs-label">Размер текста</span>
+              <div class="prefs-pills">
+                <button
+                  type="button"
+                  :class="{ active: prefs.chatFontSize === 'sm' }"
+                  @click="prefs.chatFontSize = 'sm'"
+                >
+                  S
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: prefs.chatFontSize === 'md' }"
+                  @click="prefs.chatFontSize = 'md'"
+                >
+                  M
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: prefs.chatFontSize === 'lg' }"
+                  @click="prefs.chatFontSize = 'lg'"
+                >
+                  L
+                </button>
+              </div>
             </div>
-          </div>
 
-          <div class="prefs-row">
-            <span class="prefs-label">Размер текста</span>
-            <div class="prefs-pills">
-              <button
-                :class="{ active: prefs.chatFontSize === 'sm' }"
-                @click="prefs.chatFontSize = 'sm'"
-              >
-                S
-              </button>
-              <button
-                :class="{ active: prefs.chatFontSize === 'md' }"
-                @click="prefs.chatFontSize = 'md'"
-              >
-                M
-              </button>
-              <button
-                :class="{ active: prefs.chatFontSize === 'lg' }"
-                @click="prefs.chatFontSize = 'lg'"
-              >
-                L
-              </button>
-            </div>
+            <label class="prefs-row clickable">
+              <span class="prefs-label">Выделять *действия* курсивом</span>
+              <input
+                v-model="prefs.highlightActions"
+                type="checkbox"
+                class="mini-check"
+              />
+            </label>
           </div>
-        </div>
-      </div>
+        </section>
 
-      <div class="settings-group">
-        <div class="group-title">Бонусы</div>
-        <div class="promo-container">
-          <div class="promo-input-box">
-            <input
-              v-model="promoCode"
-              placeholder="Промокод"
-              @keyup.enter="handleRedeem"
-            />
-            <button @click="handleRedeem" :disabled="!promoCode.trim()">
-              ОК
-            </button>
-          </div>
-          <p
-            v-if="promoStatus.text"
-            :class="['promo-status', { error: promoStatus.isError }]"
-          >
-            {{ promoStatus.text }}
-          </p>
-          <p
-            v-if="userStore.currentUser?.active_discount"
-            class="active-discount-hint"
-          >
-            🎟️ Активна скидка -{{
-              userStore.currentUser.active_discount.discount_percent
-            }}% ({{ userStore.currentUser.active_discount.code }}) на покупку в
-            магазине
-          </p>
-        </div>
-      </div>
-
-      <div class="settings-group actions">
-        <button class="btn-logout" @click="logout">Выйти из системы</button>
+        <section class="settings-group">
+          <button type="button" class="btn-logout" @click="logout">
+            <AppIcon name="logout" :size="16" />
+            <span>Выйти из аккаунта</span>
+          </button>
+        </section>
       </div>
     </div>
+
+    <PromoModal :open="isPromoOpen" @close="isPromoOpen = false" />
   </div>
 </template>
 
 <style scoped>
 .settings-container {
-  padding: 20px 16px 32px;
+  padding: 16px 14px 32px;
 }
-.settings-content {
+
+.settings-grid {
   display: flex;
   flex-direction: column;
-  gap: 26px;
+  gap: 20px;
 }
+
+@media (min-width: 840px) {
+  .settings-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
+    gap: 20px;
+  }
+}
+
+.settings-col {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
 .settings-group {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
+
 .group-title {
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 11.5px;
+  font-weight: 800;
   color: var(--text-muted);
   text-transform: uppercase;
-  letter-spacing: 0.8px;
-  padding-left: 4px;
+  letter-spacing: 0.7px;
+  padding-left: 2px;
 }
+
 .profile-card {
-  background: var(--bg-surface);
-  border-radius: 20px;
-  padding: 18px;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  border: 1px solid var(--border-subtle);
-  cursor: pointer;
-  transition: transform 0.1s;
   width: 100%;
-  overflow: hidden;
-}
-.profile-card:active {
-  transform: scale(0.98);
-}
-.avatar-circle {
-  width: 60px;
-  height: 60px;
-  background: var(--accent-gradient);
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 24px;
-  font-weight: 800;
-  color: #fff;
-  flex-shrink: 0;
-  box-shadow: 0 6px 18px var(--accent-glow);
-}
-.profile-main {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-}
-.user-header {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 14px;
   display: flex;
   align-items: center;
   gap: 12px;
-  justify-content: space-between;
-  width: 100%;
-}
-.username {
-  font-size: 17px;
-  font-weight: 700;
   color: var(--text-primary);
-  text-overflow: ellipsis;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--shadow-card);
+}
+
+.avatar-circle {
+  width: 48px;
+  height: 48px;
+  border-radius: var(--radius-md);
+  background: var(--accent-gradient);
+  color: var(--text-on-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 900;
+  flex-shrink: 0;
+}
+
+.profile-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.username {
+  font-size: 15.5px;
+  font-weight: 800;
   white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
-.balance-tag {
-  color: var(--crystal);
+
+.sub-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--accent-primary);
+  font-weight: 700;
+  margin-top: 2px;
+}
+
+.quick-bento {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.bento-tile {
+  padding: 13px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: pointer;
+  box-shadow: var(--shadow-card);
+}
+
+.bento-tile:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.bento-tile.highlight {
+  border-color: var(--accent-primary);
+  background: var(--accent-soft);
+}
+
+.tile-ico {
+  color: var(--accent-primary);
+}
+
+.tile-title {
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.tile-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.accordion {
+  background: var(--bg-elevated);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  box-shadow: var(--shadow-card);
+}
+
+.accordion-header {
+  width: 100%;
+  padding: 14px 15px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+}
+
+.current-selection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.model-ico {
+  color: var(--accent-primary);
+}
+
+.model-display-name {
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.chevron {
+  color: var(--text-muted);
+  transition: transform 0.2s ease;
+}
+.chevron.rotated {
+  transform: rotate(180deg);
+}
+
+.accordion-content {
+  max-height: 0;
+  overflow: hidden;
+  transition: max-height 0.24s ease;
+  background: var(--bg-surface);
+}
+.accordion.is-open .accordion-content {
+  max-height: 460px;
+}
+
+.model-option-row {
+  width: 100%;
+  padding: 12px 15px;
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-option-row.is-selected {
+  background: var(--accent-soft);
+}
+
+.option-name {
   font-size: 14px;
   font-weight: 700;
-  background: rgba(129, 178, 255, 0.12);
-  padding: 3px 9px;
-  border-radius: var(--radius-pill);
-  flex-shrink: 0;
-  white-space: nowrap;
 }
-.open-profile-btn {
+
+.option-price {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   font-size: 12px;
-  color: var(--text-primary);
-  font-weight: 600;
-  background: rgba(255, 255, 255, 0.1);
-  padding: 6px 12px;
-  border-radius: var(--radius-pill);
-  display: inline-block;
-  margin-top: 4px;
-  width: max-content;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.option-check {
+  color: var(--accent-primary);
 }
 
 .referral-card {
-  background: var(--bg-surface);
-  border-radius: 20px;
-  padding: 18px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  border: 1px solid var(--border-subtle);
+  gap: 10px;
+  box-shadow: var(--shadow-card);
 }
+
 .ref-stats {
   display: flex;
   justify-content: space-between;
   align-items: center;
 }
+
 .ref-label {
-  font-size: 15px;
-  color: var(--text-primary);
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 700;
 }
+
 .ref-count {
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--success);
-  background: rgba(52, 199, 89, 0.12);
-  padding: 4px 12px;
-  border-radius: 10px;
+  background: rgba(34, 197, 94, 0.14);
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
 }
-.ref-action-zone {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
+
 .ref-link-input {
-  background: rgba(0, 0, 0, 0.25);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  padding: 12px;
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: 13px;
   outline: none;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  overflow: hidden;
-  cursor: pointer;
 }
+
 .ref-buttons {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-.btn-action {
-  color: #fff;
-  border: none;
-  padding: 12px;
-  border-radius: 14px;
-  font-weight: 700;
-  font-size: 14px;
-  cursor: pointer;
-}
-.btn-action.copy {
-  background: rgba(255, 255, 255, 0.1);
-}
-.btn-action.share {
-  background: var(--accent-gradient);
-}
-.ref-hint {
-  font-size: 12px;
-  color: var(--text-muted);
-  text-align: center;
+  gap: 8px;
 }
 
-.accordion {
-  background: var(--bg-surface);
-  border-radius: 20px;
-  border: 1px solid var(--border-subtle);
-  overflow: hidden;
-}
-.accordion-header {
-  padding: 16px 18px;
+.btn-action {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  cursor: pointer;
-}
-.model-display-name {
-  font-size: 15px;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: none;
   font-weight: 700;
-  color: var(--text-primary);
-}
-.chevron {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-.accordion-content {
-  max-height: 0;
-  overflow: hidden;
-  transition: max-height 0.25s ease-out;
-  background: rgba(0, 0, 0, 0.16);
-}
-.accordion.is-open .accordion-content {
-  max-height: 500px;
-}
-.model-option-row {
-  padding: 14px 18px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  border-bottom: 1px solid var(--border-subtle);
+  font-size: 13px;
   cursor: pointer;
 }
-.model-option-row:last-child {
-  border-bottom: none;
-}
-.model-option-row.is-selected {
-  background: rgba(139, 92, 246, 0.14);
-}
-.option-name {
-  font-size: 15px;
-  font-weight: 600;
+
+.btn-action.copy {
+  background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
-.option-price {
-  font-size: 12px;
-  color: var(--text-secondary);
+
+.btn-action.share {
+  background: var(--accent-gradient);
+  color: var(--text-on-accent);
 }
-.option-check {
-  color: var(--accent-primary);
+
+.ref-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .prefs-card {
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
-  border-radius: 20px;
-  padding: 16px;
+  border-radius: var(--radius-lg);
+  padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+  box-shadow: var(--shadow-card);
 }
+
+.live-preview {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.preview-bubble {
+  max-width: 85%;
+  padding: 9px 12px;
+  border-radius: 14px;
+  font-family: var(--chat-font-family);
+  font-size: var(--chat-font-size);
+  line-height: 1.4;
+}
+
+.preview-bubble.ai {
+  align-self: flex-start;
+  background: var(--chat-bubble-ai);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-bottom-left-radius: 4px;
+}
+
+.preview-bubble.user {
+  align-self: flex-end;
+  background: var(--chat-bubble-user);
+  color: var(--chat-bubble-user-text);
+  border-bottom-right-radius: 4px;
+}
+
+.preview-action {
+  color: var(--chat-action-color);
+  font-style: italic;
+}
+
+.prefs-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.theme-swatches {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.theme-swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.theme-swatch.active {
+  border-color: var(--accent-primary);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.swatch-dot {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.swatch-core {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.swatch-label {
+  font-size: 11px;
+  font-weight: 700;
+}
+
 .prefs-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
-.prefs-label {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
+
+.prefs-row.clickable {
+  cursor: pointer;
 }
+
+.prefs-label {
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
 .prefs-pills {
   display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  gap: 5px;
 }
+
 .prefs-pills button {
   padding: 6px 10px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
-  background: rgba(0, 0, 0, 0.25);
+  background: var(--bg-surface);
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
 }
+
 .prefs-pills button.active {
-  background: var(--accent-primary);
+  background: var(--accent-gradient);
   border-color: transparent;
-  color: #fff;
+  color: var(--text-on-accent);
 }
 
-.promo-container {
-  background: var(--bg-surface);
-  padding: 16px;
-  border-radius: 20px;
-  border: 1px solid var(--border-subtle);
+.mini-check {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent-primary);
 }
-.promo-input-box {
-  display: flex;
-  gap: 10px;
-}
-.promo-input-box input {
-  flex: 1;
-  min-width: 0;
-  background: rgba(0, 0, 0, 0.25);
-  border: 1px solid var(--border-subtle);
-  border-radius: 14px;
-  padding: 12px 14px;
-  color: var(--text-primary);
-  font-size: 16px;
-  outline: none;
-}
-.promo-input-box button {
-  background: var(--accent-gradient);
-  color: #fff;
-  border: none;
-  padding: 0 20px;
-  border-radius: 14px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.promo-input-box button:disabled {
-  opacity: 0.5;
-}
-.promo-status {
-  margin-top: 12px;
-  font-size: 13px;
-  color: var(--success);
-  text-align: center;
-}
-.promo-status.error {
-  color: var(--danger);
-}
-.active-discount-hint {
-  margin-top: 10px;
-  font-size: 12px;
-  color: var(--success);
-  text-align: center;
-}
+
 .btn-logout {
-  background: rgba(239, 68, 68, 0.12);
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(239, 68, 68, 0.1);
   color: var(--danger);
-  border: 1px solid rgba(239, 68, 68, 0.25);
-  padding: 15px;
-  border-radius: 18px;
-  font-size: 15px;
+  border: 1px solid rgba(239, 68, 68, 0.28);
+  padding: 14px;
+  border-radius: var(--radius-lg);
+  font-size: 14.5px;
   font-weight: 700;
   cursor: pointer;
-  width: 100%;
 }
+
 .loading-state {
   display: flex;
   justify-content: center;
-  align-items: center;
-  height: 200px;
+  padding: 80px 0;
 }
+
 .spinner {
-  width: 32px;
-  height: 32px;
-  border: 3px solid rgba(255, 255, 255, 0.1);
+  width: 30px;
+  height: 30px;
+  border: 3px solid var(--border-strong);
   border-top-color: var(--accent-primary);
   border-radius: 50%;
-  animation: spin 1s linear infinite;
+  animation: spin 0.8s linear infinite;
 }
+
 @keyframes spin {
   to {
     transform: rotate(360deg);

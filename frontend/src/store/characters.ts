@@ -2,15 +2,13 @@ import { defineStore } from "pinia";
 import { getCharacters, toggleFavoriteApi } from "@/api";
 import type {
   Character,
-  CharacterGender,
   GenderFilter,
-  ModerationStatus,
+  MyStatusFilter,
   SortOption,
   TabFilter,
 } from "@/types";
 import { computed, ref, shallowRef, triggerRef } from "vue";
-
-export type MyStatusFilter = "all" | ModerationStatus;
+import { useTelegram } from "@/composables/useTelegram";
 
 interface ListState {
   items: Character[];
@@ -22,28 +20,38 @@ interface ListState {
   error: string | null;
 }
 
+export type GridSlot =
+  | { kind: "create" }
+  | { kind: "character"; character: Character };
+
 const CACHE_TTL_MS = 60_000;
 
 export const useCharactersStore = defineStore("characters", () => {
   const storage: Record<string, ListState> = {};
   const characterCache = shallowRef(new Map<number, Character>());
-  const featuredByGender = shallowRef<Record<CharacterGender, Character[]>>({
+  const featuredByGender = shallowRef<Record<GenderFilter, Character[]>>({
+    all: [],
     F: [],
     M: [],
   });
 
   const activeTab = ref<TabFilter>("all");
-  const catalogGender = ref<CharacterGender>("F");
+  const catalogGender = ref<GenderFilter>("all");
   const myGender = ref<GenderFilter>("all");
   const activeSort = ref<SortOption>("popular");
   const myStatusFilter = ref<MyStatusFilter>("all");
+  const searchQuery = ref("");
 
   const activeGender = computed<GenderFilter>(() =>
     activeTab.value === "my" ? myGender.value : catalogGender.value,
   );
 
   const activeFeaturedList = computed<Character[]>(() => {
-    if (activeTab.value !== "all" || activeSort.value !== "popular") {
+    if (
+      activeTab.value !== "all" ||
+      activeSort.value !== "popular" ||
+      searchQuery.value.trim() !== ""
+    ) {
       return [];
     }
     return featuredByGender.value[catalogGender.value] ?? [];
@@ -91,8 +99,52 @@ export const useCharactersStore = defineStore("characters", () => {
   }
 
   function cacheCharacter(char: Character) {
-    characterCache.value.set(char.id, char);
+    const existing = characterCache.value.get(char.id);
+    const merged = existing ? { ...existing, ...char } : char;
+    characterCache.value.set(char.id, merged);
+
+    for (const key in storage) {
+      const state = storage[key];
+      if (!state) continue;
+      const idx = state.items.findIndex((c) => c.id === char.id);
+      if (idx !== -1) {
+        state.items[idx] = { ...state.items[idx]!, ...merged };
+      }
+    }
+
+    (["all", "F", "M"] as GenderFilter[]).forEach((g) => {
+      const idx = featuredByGender.value[g].findIndex((c) => c.id === char.id);
+      if (idx !== -1) {
+        featuredByGender.value[g][idx] = {
+          ...featuredByGender.value[g][idx]!,
+          ...merged,
+        };
+      }
+    });
+
+    triggerRef(featuredByGender);
     triggerRef(characterCache);
+    triggerRef(currentList);
+  }
+
+  function removeCharacterLocally(charId: number) {
+    characterCache.value.delete(charId);
+    for (const key in storage) {
+      const state = storage[key];
+      if (!state) continue;
+      if (state.ids.has(charId)) {
+        state.ids.delete(charId);
+        state.items = state.items.filter((c) => c.id !== charId);
+      }
+    }
+    (["all", "F", "M"] as GenderFilter[]).forEach((g) => {
+      featuredByGender.value[g] = featuredByGender.value[g].filter(
+        (c) => c.id !== charId,
+      );
+    });
+    triggerRef(featuredByGender);
+    triggerRef(characterCache);
+    triggerRef(currentList);
   }
 
   function getCachedCharacter(id: number): Character | null {
@@ -106,41 +158,47 @@ export const useCharactersStore = defineStore("characters", () => {
   }
 
   const filteredItems = computed(() => {
-    const raw = currentList.value.items;
-    if (activeTab.value !== "my") {
-      return raw;
+    let raw = currentList.value.items;
+
+    if (activeTab.value === "my") {
+      raw = raw.filter((c) => {
+        if (
+          myGender.value !== "all" &&
+          c.gender &&
+          c.gender !== myGender.value
+        ) {
+          return false;
+        }
+        if (
+          myStatusFilter.value !== "all" &&
+          c.moderation_status !== myStatusFilter.value
+        ) {
+          return false;
+        }
+        return true;
+      });
     }
-    return raw.filter((c) => {
-      if (myGender.value !== "all" && c.gender && c.gender !== myGender.value) {
-        return false;
-      }
-      if (
-        myStatusFilter.value !== "all" &&
-        c.moderation_status !== myStatusFilter.value
-      ) {
-        return false;
-      }
-      return true;
-    });
+
+    const q = searchQuery.value.trim().toLowerCase();
+    if (!q) return raw;
+
+    return raw.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.tagline.toLowerCase().includes(q) ||
+        (c.author_name && c.author_name.toLowerCase().includes(q)),
+    );
   });
 
-  type GridSlot =
-    | { kind: "create" }
-    | { kind: "character"; character: Character };
-
-  const chunkedSlots = computed(() => {
+  const gridSlots = computed<GridSlot[]>(() => {
     const slots: GridSlot[] = [];
-    if (activeTab.value === "my") {
+    if (activeTab.value === "my" && searchQuery.value.trim() === "") {
       slots.push({ kind: "create" });
     }
     for (const char of filteredItems.value) {
       slots.push({ kind: "character", character: char });
     }
-    const chunks: [GridSlot | null, GridSlot | null][] = [];
-    for (let i = 0; i < slots.length; i += 2) {
-      chunks.push([slots[i] ?? null, slots[i + 1] ?? null]);
-    }
-    return chunks;
+    return slots;
   });
 
   function isStale(list: ListState): boolean {
@@ -161,7 +219,7 @@ export const useCharactersStore = defineStore("characters", () => {
       myGender.value = gender;
       return;
     }
-    if (gender === "all" || catalogGender.value === gender) return;
+    if (catalogGender.value === gender) return;
     catalogGender.value = gender;
     syncCurrent();
     if (isStale(currentList.value)) {
@@ -201,6 +259,9 @@ export const useCharactersStore = defineStore("characters", () => {
     const targetChar = getCachedCharacter(characterId);
     if (!targetChar) return;
 
+    const { haptic } = useTelegram();
+    haptic("light");
+
     const prevFav = targetChar.is_favorite;
     const prevLikes = targetChar.likes_count;
     const nextFav = !prevFav;
@@ -221,7 +282,7 @@ export const useCharactersStore = defineStore("characters", () => {
           item.likes_count = likes;
         }
       }
-      (["F", "M"] as CharacterGender[]).forEach((g) => {
+      (["all", "F", "M"] as GenderFilter[]).forEach((g) => {
         const idx = featuredByGender.value[g].findIndex(
           (c) => c.id === characterId,
         );
@@ -242,7 +303,9 @@ export const useCharactersStore = defineStore("characters", () => {
       const favState = storage[key];
       if (!favState?.isLoaded) continue;
       const matchesGender =
-        !targetChar.gender || key.includes(`_${targetChar.gender}_`);
+        key.includes("_all_") ||
+        !targetChar.gender ||
+        key.includes(`_${targetChar.gender}_`);
       if (nextFav && matchesGender && !favState.ids.has(characterId)) {
         favState.items.unshift({
           ...targetChar,
@@ -309,7 +372,7 @@ export const useCharactersStore = defineStore("characters", () => {
         }
       }
 
-      if (reqTab === "all" && reqSort === "popular" && reqGender !== "all") {
+      if (reqTab === "all" && reqSort === "popular") {
         if (response.featured_list && response.featured_list.length > 0) {
           featuredByGender.value[reqGender] = response.featured_list;
           triggerRef(featuredByGender);
@@ -317,7 +380,7 @@ export const useCharactersStore = defineStore("characters", () => {
           featuredByGender.value[reqGender].length === 0 &&
           list.items.length > 0
         ) {
-          featuredByGender.value[reqGender] = list.items.slice(0, 4);
+          featuredByGender.value[reqGender] = list.items.slice(0, 5);
           triggerRef(featuredByGender);
         }
       }
@@ -326,8 +389,9 @@ export const useCharactersStore = defineStore("characters", () => {
       list.isLoaded = true;
       list.loadedAt = Date.now();
       triggerRef(characterCache);
-    } catch (e: any) {
-      if (e?.name === "CanceledError" || e?.code === "ERR_CANCELED") {
+    } catch (e: unknown) {
+      const err = e as { name?: string; code?: string };
+      if (err?.name === "CanceledError" || err?.code === "ERR_CANCELED") {
         return;
       }
       list.error = "Не удалось загрузить персонажей";
@@ -344,9 +408,10 @@ export const useCharactersStore = defineStore("characters", () => {
     activeGender,
     activeSort,
     myStatusFilter,
+    searchQuery,
     currentList,
     filteredItems,
-    chunkedSlots,
+    gridSlots,
     activeFeaturedList,
     setTab,
     setGender,
@@ -356,6 +421,7 @@ export const useCharactersStore = defineStore("characters", () => {
     checkAndLoad,
     invalidateTab,
     cacheCharacter,
+    removeCharacterLocally,
     getCachedCharacter,
     toggleLike,
   };

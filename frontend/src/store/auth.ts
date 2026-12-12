@@ -12,6 +12,7 @@ export const useAuthStore = defineStore("auth", () => {
 
   let initPromise: Promise<boolean> | null = null;
   let refreshPromise: Promise<string | null> | null = null;
+  let configPromise: Promise<string | null> | null = null;
 
   const isAuthenticated = computed(() => Boolean(accessToken.value));
 
@@ -102,14 +103,23 @@ export const useAuthStore = defineStore("auth", () => {
 
   async function fetchWebConfig() {
     if (botUrl.value) return botUrl.value;
-    try {
-      const { data } = await axios.get("/api/v1/auth/web/config/");
-      if (data.bot_url) {
-        botUrl.value = data.bot_url;
+    if (configPromise) return configPromise;
+
+    configPromise = (async () => {
+      try {
+        const { data } = await axios.get("/api/v1/auth/web/config/");
+        if (data.bot_url) {
+          botUrl.value = data.bot_url;
+        }
+      } catch {
+        // optional config fallback
+      } finally {
+        configPromise = null;
       }
-    } catch {
-    }
-    return botUrl.value;
+      return botUrl.value;
+    })();
+
+    return configPromise;
   }
 
   async function loginWithTelegram(initData: string) {
@@ -135,12 +145,11 @@ export const useAuthStore = defineStore("auth", () => {
       ? localStorage.getItem("refresh_token")
       : undefined;
     try {
-      await axios.post(
-        "/api/v1/auth/logout/",
-        refresh ? { refresh } : {},
-        { withCredentials: true },
-      );
+      await axios.post("/api/v1/auth/logout/", refresh ? { refresh } : {}, {
+        withCredentials: true,
+      });
     } catch {
+      // ignore network failures on logout
     } finally {
       clearTokens();
     }

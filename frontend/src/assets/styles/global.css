@@ -26,29 +26,27 @@ body {
   background-color: var(--bg-base);
   overflow: hidden;
   touch-action: manipulation;
-
   user-select: none;
   -webkit-user-select: none;
 }
 
-.cosmic-backdrop {
+.atelier-backdrop {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 0;
   background:
-    radial-gradient(circle at 18% 12%, var(--bg-nebula-1) 0%, transparent 45%),
-    radial-gradient(circle at 85% 75%, var(--bg-nebula-2) 0%, transparent 50%),
+    radial-gradient(
+      ellipse 70% 42% at 12% 0%,
+      var(--ambient-glow) 0%,
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 55% 40% at 92% 88%,
+      var(--ambient-glow-2) 0%,
+      transparent 70%
+    ),
     var(--bg-base);
-}
-
-.cosmic-backdrop::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: 0.35;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Ccircle cx='24' cy='38' r='1' fill='%23fff' opacity='.7'/%3E%3Ccircle cx='96' cy='18' r='.8' fill='%23c4b5fd' opacity='.6'/%3E%3Ccircle cx='138' cy='84' r='1.1' fill='%23fff' opacity='.5'/%3E%3Ccircle cx='52' cy='128' r='.9' fill='%23f9a8d4' opacity='.6'/%3E%3C/svg%3E");
-  background-size: 160px 160px;
 }
 
 * {
@@ -61,6 +59,10 @@ textarea {
   user-select: text;
   -webkit-user-select: text;
   font-size: 16px;
+}
+
+button {
+  font-family: inherit;
 }
 
 button:focus-visible,
@@ -80,7 +82,7 @@ textarea:focus-visible {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.14);
+    background: var(--border-strong);
     border-radius: 999px;
   }
 }

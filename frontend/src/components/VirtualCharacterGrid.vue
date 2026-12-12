@@ -1,28 +1,67 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, watch } from "vue";
+import { computed, ref, onMounted, onUnmounted, watch } from "vue";
 import { useVirtualizer } from "@tanstack/vue-virtual";
-import { useCharactersStore } from "@/store/characters";
+import { useCharactersStore, type GridSlot } from "@/store/characters";
+import { useUserStore } from "@/store/user";
 import CharacterCard from "./CharacterCard.vue";
 import CatalogToolbar from "./CatalogToolbar.vue";
-import FeaturedCarousel from "./FeaturedCarousel.vue";
+import SpotlightDeck from "./SpotlightDeck.vue";
+import AppIcon from "@/components/ui/AppIcon.vue";
+import CurrencyMark from "@/components/ui/CurrencyMark.vue";
 import { useRouter } from "vue-router";
 
 const store = useCharactersStore();
+const userStore = useUserStore();
 const router = useRouter();
 const parentRef = ref<HTMLElement | null>(null);
+const columnsCount = ref(2);
+
+let resizeObserver: ResizeObserver | null = null;
+
+const updateColumns = (width: number) => {
+  if (width >= 940) columnsCount.value = 4;
+  else if (width >= 580) columnsCount.value = 3;
+  else columnsCount.value = 2;
+};
 
 const listKey = computed(
   () =>
-    `${store.activeTab}-${store.activeGender}-${store.activeSort}-${store.myStatusFilter}`,
+    `${store.activeTab}-${store.activeGender}-${store.activeSort}-${store.myStatusFilter}-${store.searchQuery}-${columnsCount.value}`,
 );
+
+const rows = computed<(GridSlot | null)[][]>(() => {
+  const cols = columnsCount.value;
+  const slots = store.gridSlots;
+  const result: (GridSlot | null)[][] = [];
+  for (let i = 0; i < slots.length; i += cols) {
+    const row: (GridSlot | null)[] = [];
+    for (let c = 0; c < cols; c++) {
+      row.push(slots[i + c] ?? null);
+    }
+    result.push(row);
+  }
+  return result;
+});
 
 onMounted(() => {
   store.checkAndLoad();
+  if (parentRef.value) {
+    updateColumns(parentRef.value.clientWidth);
+    resizeObserver = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w) updateColumns(w);
+    });
+    resizeObserver.observe(parentRef.value);
+  }
+});
+
+onUnmounted(() => {
+  resizeObserver?.disconnect();
 });
 
 const rowVirtualizer = useVirtualizer(
   computed(() => ({
-    count: store.chunkedSlots.length,
+    count: rows.value.length,
     getScrollElement: () => parentRef.value,
     estimateSize: () => 256,
     overscan: 3,
@@ -36,6 +75,10 @@ const handleSelect = (id: number) => {
   router.push({ name: "character-detail", params: { id } });
 };
 
+const handleEdit = (id: number) => {
+  router.push({ name: "character-edit", params: { id } });
+};
+
 const openCreate = () => {
   router.push({ name: "create" });
 };
@@ -43,6 +86,9 @@ const openCreate = () => {
 const openChat = (id: number) => {
   router.push({ name: "chat", params: { id } });
 };
+
+const isOwner = (authorId: number | null) =>
+  Boolean(userStore.currentUser?.id && authorId === userStore.currentUser.id);
 
 watch(listKey, () => {
   if (parentRef.value) {
@@ -55,7 +101,7 @@ watch(
   (virtualItems) => {
     if (!virtualItems.length) return;
     const lastItem = virtualItems[virtualItems.length - 1];
-    if (lastItem && lastItem.index >= store.chunkedSlots.length - 4) {
+    if (lastItem && lastItem.index >= rows.value.length - 4) {
       store.fetchCharacters(false);
     }
   },
@@ -66,7 +112,7 @@ watch(
   <div ref="parentRef" class="virtual-scroll-container">
     <CatalogToolbar />
 
-    <FeaturedCarousel
+    <SpotlightDeck
       v-if="store.activeFeaturedList.length > 0"
       :items="store.activeFeaturedList"
       @select="handleSelect"
@@ -78,7 +124,11 @@ watch(
       class="state-box"
     >
       <p>{{ store.currentList.error }}</p>
-      <button class="retry-btn" @click="store.fetchCharacters(true)">
+      <button
+        type="button"
+        class="retry-btn"
+        @click="store.fetchCharacters(true)"
+      >
         Повторить
       </button>
     </div>
@@ -91,8 +141,11 @@ watch(
       "
       class="state-box"
     >
-      <p v-if="store.activeTab === 'favorites'">
-        В избранном пока пусто — нажмите ❤️ на карточке персонажа
+      <p v-if="store.searchQuery.trim()">
+        Никого не найдено по запросу «{{ store.searchQuery }}»
+      </p>
+      <p v-else-if="store.activeTab === 'favorites'">
+        В избранном пока пусто — нажмите на сердце на карточке персонажа
       </p>
       <p v-else>Персонажи по выбранному фильтру не найдены</p>
     </div>
@@ -112,12 +165,14 @@ watch(
           transform: `translate3d(0, ${virtualRow.start}px, 0)`,
         }"
       >
-        <div class="row-cols">
+        <div
+          class="row-cols"
+          :style="{
+            gridTemplateColumns: `repeat(${columnsCount}, minmax(0, 1fr))`,
+          }"
+        >
           <template
-            v-for="(slot, colIdx) in store.chunkedSlots[virtualRow.index] ?? [
-              null,
-              null,
-            ]"
+            v-for="(slot, colIdx) in rows[virtualRow.index] ?? []"
             :key="colIdx"
           >
             <div
@@ -130,20 +185,13 @@ watch(
             >
               <div class="create-card-inner">
                 <div class="create-plus" aria-hidden="true">
-                  <svg
-                    width="22"
-                    height="22"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2.5"
-                    stroke-linecap="round"
-                  >
-                    <path d="M12 5v14M5 12h14" />
-                  </svg>
+                  <AppIcon name="plus" :size="22" />
                 </div>
                 <div class="create-title">Создать героя</div>
-                <div class="create-cost">100 💎</div>
+                <div class="create-cost">
+                  <span>100</span>
+                  <CurrencyMark :size="12" />
+                </div>
               </div>
             </div>
 
@@ -152,8 +200,13 @@ watch(
               class="row-item"
               :character="slot?.kind === 'character' ? slot.character : null"
               :show-moderation="store.activeTab === 'my'"
+              :can-edit="
+                slot?.kind === 'character' &&
+                (store.activeTab === 'my' || isOwner(slot.character.author_id))
+              "
               @select="handleSelect"
               @like="store.toggleLike"
+              @edit="handleEdit"
             />
           </template>
         </div>
@@ -172,7 +225,7 @@ watch(
   width: 100%;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding: 0 14px;
+  padding: 0 14px 16px;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -191,7 +244,6 @@ watch(
 
 .row-cols {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   gap: 12px;
   height: 100%;
@@ -207,16 +259,17 @@ watch(
 
 .create-card {
   border-radius: var(--radius-lg);
-  border: 1px dashed rgba(139, 92, 246, 0.55);
-  background: linear-gradient(
-    160deg,
-    rgba(139, 92, 246, 0.14) 0%,
-    rgba(255, 255, 255, 0.03) 100%
-  );
+  border: 1.5px dashed var(--accent-primary);
+  background: var(--accent-soft);
   color: var(--text-primary);
   cursor: pointer;
   overflow: hidden;
   contain: layout paint;
+  transition: transform 0.14s ease;
+}
+
+.create-card:active {
+  transform: scale(0.98);
 }
 
 .create-card-inner {
@@ -227,39 +280,43 @@ watch(
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 9px;
 }
 
 .create-plus {
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
+  width: 46px;
+  height: 46px;
+  border-radius: var(--radius-md);
   background: var(--accent-gradient);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
+  color: var(--text-on-accent);
   box-shadow: 0 6px 18px var(--accent-glow);
 }
 
 .create-title {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 800;
   text-align: center;
 }
 
 .create-cost {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 12px;
-  font-weight: 700;
-  color: var(--crystal);
-  background: rgba(129, 178, 255, 0.12);
+  font-weight: 800;
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
   padding: 4px 10px;
   border-radius: var(--radius-pill);
 }
 
 .state-box {
   text-align: center;
-  padding: 56px 20px;
+  padding: 52px 20px;
   color: var(--text-secondary);
   font-size: 14px;
   display: flex;
@@ -269,11 +326,11 @@ watch(
 }
 
 .retry-btn {
-  padding: 8px 16px;
+  padding: 9px 18px;
   border-radius: var(--radius-pill);
   border: none;
   background: var(--accent-gradient);
-  color: #fff;
+  color: var(--text-on-accent);
   font-weight: 700;
   cursor: pointer;
 }
@@ -288,7 +345,7 @@ watch(
 .spinner {
   width: 22px;
   height: 22px;
-  border: 2.5px solid rgba(255, 255, 255, 0.16);
+  border: 2.5px solid var(--border-strong);
   border-top-color: var(--accent-primary);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;

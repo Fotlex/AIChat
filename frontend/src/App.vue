@@ -40,7 +40,7 @@ const layoutComponent = computed(() => {
 <style>
 .toast-container {
   position: fixed;
-  top: calc(70px + env(safe-area-inset-top));
+  top: calc(62px + env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
   z-index: 9999;
@@ -49,34 +49,40 @@ const layoutComponent = computed(() => {
   gap: 8px;
   pointer-events: none;
   width: 90%;
-  max-width: 320px;
+  max-width: 340px;
 }
+
 .toast-item {
-  padding: 12px 16px;
-  border-radius: 12px;
-  font-size: 14px;
-  font-weight: 600;
+  padding: 11px 15px;
+  border-radius: var(--radius-md);
+  font-size: 13.5px;
+  font-weight: 700;
   text-align: center;
-  backdrop-filter: blur(8px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   will-change: opacity, transform;
 }
+
 .toast-item.success {
-  background-color: rgba(52, 199, 89, 0.9);
-  color: white;
-  border: 1px solid rgba(52, 199, 89, 0.2);
+  background-color: #16a34a;
+  color: #ffffff;
 }
+
 .toast-item.error {
-  background-color: rgba(255, 69, 58, 0.9);
-  color: white;
-  border: 1px solid rgba(255, 69, 58, 0.2);
+  background-color: #dc2626;
+  color: #ffffff;
+}
+
+.toast-item.info {
+  background-color: var(--bg-elevated-2);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
 }
 
 .toast-enter-active,
 .toast-leave-active {
   transition:
-    opacity 0.25s ease,
-    transform 0.25s ease;
+    opacity 0.22s ease,
+    transform 0.22s ease;
 }
 .toast-enter-from {
   opacity: 0;

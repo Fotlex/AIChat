@@ -1,15 +1,24 @@
 import { defineStore } from "pinia";
 import { useAuthStore } from "./auth";
 import { shallowRef, triggerRef, computed, ref } from "vue";
-import apiClient from "@/api/apiClient";
 import type { Message, ChatState, Chat } from "@/types";
 import { useCharactersStore } from "./characters";
 import { useUserStore } from "./user";
-import { getChats } from "@/api/chatsApi";
+import { useToast } from "@/composables/useToast";
+import {
+  deleteChatApi,
+  deleteMessageApi,
+  editMessageApi,
+  getChatMessages,
+  getChats,
+  regenerateMessageRequest,
+} from "@/api/chatsApi";
 
 const MAX_CACHE_SIZE = 5;
 
 export const useChatsStore = defineStore("chats", () => {
+  const { showToast } = useToast();
+
   const chatsList = ref<Chat[]>([]);
   const chatsNextCursor = ref<string | null>(null);
   const isChatsLoading = ref(false);
@@ -21,6 +30,9 @@ export const useChatsStore = defineStore("chats", () => {
   const activeCharacterId = shallowRef<number | null>(null);
   const isSending = shallowRef(false);
   const isLoadingHistory = shallowRef(false);
+  const insufficientBalanceFlag = ref(false);
+
+  let streamAbortController: AbortController | null = null;
 
   const activeChatState = computed(() => {
     if (activeCharacterId.value === null) return null;
@@ -35,12 +47,16 @@ export const useChatsStore = defineStore("chats", () => {
     try {
       const data = await getChats(loadMore ? chatsNextCursor.value : null);
       if (loadMore) {
-        chatsList.value.push(...data.items);
+        const existingIds = new Set(chatsList.value.map((c) => c.id));
+        const fresh = data.items.filter((c) => !existingIds.has(c.id));
+        chatsList.value.push(...fresh);
       } else {
         chatsList.value = data.items;
       }
       chatsNextCursor.value = data.next_cursor;
       isChatsLoaded.value = true;
+    } catch {
+      showToast("Не удалось загрузить диалоги", "error");
     } finally {
       isChatsLoading.value = false;
     }
@@ -52,7 +68,7 @@ export const useChatsStore = defineStore("chats", () => {
     lruOrder.push(charId);
     if (lruOrder.length > MAX_CACHE_SIZE) {
       const toRemove = lruOrder.shift();
-      if (toRemove !== undefined) {
+      if (toRemove !== undefined && toRemove !== activeCharacterId.value) {
         chatCache.value.delete(toRemove);
         triggerRef(chatCache);
       }
@@ -61,6 +77,7 @@ export const useChatsStore = defineStore("chats", () => {
 
   async function enterChat(characterId: number) {
     activeCharacterId.value = characterId;
+    insufficientBalanceFlag.value = false;
 
     if (chatCache.value.has(characterId)) {
       touchCache(characterId);
@@ -80,6 +97,7 @@ export const useChatsStore = defineStore("chats", () => {
         if (!character) character = existingChat.character;
       }
     }
+
     const initialState: ChatState = {
       characterId,
       chatId,
@@ -116,31 +134,123 @@ export const useChatsStore = defineStore("chats", () => {
       !state.chatId ||
       state.isFullyLoaded ||
       isLoadingHistory.value
-    )
+    ) {
       return false;
+    }
 
     isLoadingHistory.value = true;
     try {
-      const { data } = await apiClient.get(`/chats/${state.chatId}/messages/`, {
-        params: state.nextCursor ? { cursor: state.nextCursor } : {},
-      });
+      const data = await getChatMessages(state.chatId, state.nextCursor);
 
       if (!data.items.length) {
         state.isFullyLoaded = true;
         return false;
       }
 
-      const reversedItems = data.items.reverse();
+      const reversedItems = [...data.items].reverse();
       state.messages = reversedItems.concat(state.messages);
       state.nextCursor = data.next_cursor;
       if (!data.next_cursor) state.isFullyLoaded = true;
 
       triggerRef(chatCache);
       return true;
-    } catch (e) {
+    } catch {
       return false;
     } finally {
       isLoadingHistory.value = false;
+    }
+  }
+
+  function stopGeneration() {
+    if (streamAbortController) {
+      streamAbortController.abort();
+      streamAbortController = null;
+    }
+    isSending.value = false;
+    const state = activeChatState.value;
+    if (state) {
+      for (const m of state.messages) {
+        if (m.is_streaming) m.is_streaming = false;
+        if (m.is_pending) m.is_pending = false;
+      }
+      state.messages = [...state.messages];
+      triggerRef(chatCache);
+    }
+  }
+
+  async function readSseStream(
+    response: Response,
+    state: ChatState,
+    userMsg: Message | null,
+    existingAiMessage: Message | null,
+  ) {
+    const reader = response.body?.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let aiMessage: Message | null = existingAiMessage;
+
+    if (!reader) return;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() || "";
+
+      for (const part of parts) {
+        if (!part.startsWith("data: ")) continue;
+        const dataStr = part.slice(6).trim();
+        if (!dataStr) continue;
+
+        try {
+          const data = JSON.parse(dataStr);
+
+          if (data.type === "init") {
+            if (userMsg && data.user_msg?.id) {
+              userMsg.id = data.user_msg.id;
+            }
+            if (data.chat_id) {
+              state.chatId = data.chat_id;
+            }
+            if (!aiMessage) {
+              aiMessage = {
+                id: data.ai_msg_id || `ai_${Date.now()}`,
+                role: "assistant",
+                content: "",
+                created_at: new Date().toISOString(),
+                is_streaming: true,
+              };
+              state.messages = [...state.messages, aiMessage];
+            }
+          } else if (data.type === "chunk" && aiMessage) {
+            aiMessage.content += data.text || "";
+            state.messages = [...state.messages];
+          } else if (data.type === "done") {
+            if (aiMessage) {
+              aiMessage.is_streaming = false;
+              if (data.ai_msg_id) aiMessage.id = data.ai_msg_id;
+              state.messages = [...state.messages];
+            }
+            updateChatListLocally(
+              state.characterId,
+              state.chatId as string,
+              aiMessage?.content || "",
+            );
+            useUserStore().fetchUser(true);
+          }
+        } catch {
+          // ignore malformed SSE fragment
+        }
+      }
+      triggerRef(chatCache);
+    }
+
+    if (aiMessage) {
+      aiMessage.is_streaming = false;
+      state.messages = [...state.messages];
+      triggerRef(chatCache);
     }
   }
 
@@ -148,10 +258,11 @@ export const useChatsStore = defineStore("chats", () => {
     msg.is_pending = true;
     msg.is_error = false;
     isSending.value = true;
+    insufficientBalanceFlag.value = false;
+    streamAbortController = new AbortController();
     triggerRef(chatCache);
 
     try {
-      // const token = localStorage.getItem("access_token");
       const authStore = useAuthStore();
       const doFetch = (token: string | null) =>
         fetch(`/api/v1/chats/character/${state.characterId}/send/`, {
@@ -161,6 +272,7 @@ export const useChatsStore = defineStore("chats", () => {
             Authorization: `Bearer ${token || ""}`,
           },
           body: JSON.stringify({ content: msg.content }),
+          signal: streamAbortController?.signal,
         });
 
       let response = await doFetch(authStore.accessToken);
@@ -172,69 +284,27 @@ export const useChatsStore = defineStore("chats", () => {
       }
 
       if (!response.ok) {
-        if (response.status === 402) alert("Недостаточно кристаллов!");
-        throw new Error("Network response was not ok");
+        if (response.status === 402) {
+          insufficientBalanceFlag.value = true;
+          showToast("Недостаточно кристаллов для отправки", "error");
+        } else {
+          showToast("Ошибка при отправке сообщения", "error");
+        }
+        throw new Error(`HTTP ${response.status}`);
       }
 
       msg.is_pending = false;
-
-      const reader = response.body?.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-
-      let aiMessage: Message | null = null;
-
-      if (reader) {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
-          const parts = buffer.split("\n\n");
-          buffer = parts.pop() || "";
-
-          for (const part of parts) {
-            if (part.startsWith("data: ")) {
-              const dataStr = part.replace("data: ", "");
-              try {
-                const data = JSON.parse(dataStr);
-
-                if (data.type === "init") {
-                  msg.id = data.user_msg.id;
-                  state.chatId = data.chat_id;
-
-                  aiMessage = {
-                    id: data.ai_msg_id,
-                    role: "assistant",
-                    content: "",
-                    created_at: new Date().toISOString(),
-                  };
-                  state.messages = [...state.messages, aiMessage];
-                } else if (data.type === "chunk" && aiMessage) {
-                  aiMessage.content += data.text;
-                  state.messages = [...state.messages];
-                } else if (data.type === "done") {
-                  updateChatListLocally(
-                    state.characterId,
-                    state.chatId as string,
-                    aiMessage?.content || "",
-                  );
-                  const userStore = useUserStore();
-                  userStore.fetchUser();
-                }
-              } catch (e) {
-                console.error("Ошибка парсинга SSE", e);
-              }
-            }
-          }
-          triggerRef(chatCache);
-        }
+      await readSseStream(response, state, msg, null);
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === "AbortError") {
+        msg.is_pending = false;
+      } else {
+        msg.is_error = true;
       }
-    } catch (e) {
-      msg.is_error = true;
     } finally {
       msg.is_pending = false;
       isSending.value = false;
+      streamAbortController = null;
       triggerRef(chatCache);
     }
   }
@@ -246,7 +316,7 @@ export const useChatsStore = defineStore("chats", () => {
     const userMsg: Message = {
       id: `temp_${Date.now()}`,
       role: "user",
-      content,
+      content: content.trim(),
       created_at: new Date().toISOString(),
       is_pending: true,
       is_error: false,
@@ -262,6 +332,154 @@ export const useChatsStore = defineStore("chats", () => {
     await performSend(msg, state);
   }
 
+  async function regenerateMessage(msg: Message) {
+    const state = activeChatState.value;
+    if (!state || !state.chatId || isSending.value) return;
+    if (String(msg.id).startsWith("welcome_")) return;
+
+    const prevContent = msg.content;
+    msg.content = "";
+    msg.is_streaming = true;
+    msg.is_error = false;
+    isSending.value = true;
+    state.messages = [...state.messages];
+    triggerRef(chatCache);
+
+    streamAbortController = new AbortController();
+
+    try {
+      const authStore = useAuthStore();
+      const response = await regenerateMessageRequest({
+        chatId: state.chatId,
+        messageId: msg.id,
+        token: authStore.accessToken,
+        refreshTokenFn: authStore.refreshAccessToken,
+        signal: streamAbortController.signal,
+      });
+
+      if (!response.ok) {
+        if (response.status === 402) {
+          insufficientBalanceFlag.value = true;
+          showToast("Недостаточно кристаллов для перегенерации", "error");
+        }
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const contentType = response.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        const json = await response.json();
+        msg.content = json.content || prevContent;
+        msg.is_streaming = false;
+        state.messages = [...state.messages];
+        updateChatListLocally(state.characterId, state.chatId, msg.content);
+        useUserStore().fetchUser(true);
+      } else {
+        await readSseStream(response, state, null, msg);
+      }
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name !== "AbortError") {
+        msg.content = prevContent;
+        msg.is_error = true;
+        showToast("Не удалось перегенерировать ответ", "error");
+      }
+    } finally {
+      msg.is_streaming = false;
+      isSending.value = false;
+      streamAbortController = null;
+      state.messages = [...state.messages];
+      triggerRef(chatCache);
+    }
+  }
+
+  async function editMessage(messageId: number | string, newContent: string) {
+    const state = activeChatState.value;
+    if (!state) return;
+    const trimmed = newContent.trim();
+    if (!trimmed) return;
+
+    const target = state.messages.find((m) => m.id === messageId);
+    if (!target || target.content === trimmed) return;
+
+    const prev = target.content;
+    target.content = trimmed;
+    state.messages = [...state.messages];
+    triggerRef(chatCache);
+
+    if (
+      !state.chatId ||
+      String(messageId).startsWith("welcome_") ||
+      String(messageId).startsWith("temp_")
+    ) {
+      return;
+    }
+
+    try {
+      await editMessageApi(state.chatId, messageId, trimmed);
+      const last = state.messages[state.messages.length - 1];
+      if (last && last.id === messageId) {
+        updateChatListLocally(state.characterId, state.chatId, trimmed);
+      }
+      showToast("Сообщение изменено", "success");
+    } catch {
+      target.content = prev;
+      state.messages = [...state.messages];
+      triggerRef(chatCache);
+      showToast("Не удалось сохранить изменение", "error");
+    }
+  }
+
+  async function deleteMessage(messageId: number | string) {
+    const state = activeChatState.value;
+    if (!state) return;
+
+    const idx = state.messages.findIndex((m) => m.id === messageId);
+    if (idx === -1) return;
+
+    const removed = state.messages[idx]!;
+    state.messages = state.messages.filter((m) => m.id !== messageId);
+    triggerRef(chatCache);
+
+    if (
+      !state.chatId ||
+      String(messageId).startsWith("welcome_") ||
+      String(messageId).startsWith("temp_")
+    ) {
+      return;
+    }
+
+    try {
+      await deleteMessageApi(state.chatId, messageId);
+      const last = state.messages[state.messages.length - 1];
+      updateChatListLocally(
+        state.characterId,
+        state.chatId,
+        last?.content || "",
+      );
+      showToast("Сообщение удалено", "info");
+    } catch {
+      const restored = [...state.messages];
+      restored.splice(idx, 0, removed);
+      state.messages = restored;
+      triggerRef(chatCache);
+      showToast("Не удалось удалить сообщение", "error");
+    }
+  }
+
+  async function removeChatFromList(chat: Chat) {
+    const prev = [...chatsList.value];
+    chatsList.value = chatsList.value.filter((c) => c.id !== chat.id);
+    chatCache.value.delete(chat.character.id);
+    triggerRef(chatCache);
+
+    try {
+      await deleteChatApi(chat.id);
+      showToast("Диалог удалён", "info");
+    } catch {
+      chatsList.value = prev;
+      showToast("Не удалось удалить диалог", "error");
+    }
+  }
+
   function updateChatListLocally(
     characterId: number,
     chatId: string,
@@ -273,30 +491,32 @@ export const useChatsStore = defineStore("chats", () => {
 
     if (existingIdx !== -1) {
       const chat = chatsList.value.splice(existingIdx, 1)[0]!;
-      if (!chat.last_message)
+      if (!chat.last_message) {
         chat.last_message = {
           content: "",
           id: 0,
           role: "assistant",
-          created_at: "",
-        } as Message;
+          created_at: new Date().toISOString(),
+        };
+      }
       chat.last_message.content = lastMessageContent;
+      chat.last_message.created_at = new Date().toISOString();
       chat.created_at = new Date().toISOString();
       chatsList.value.unshift(chat);
-    } else {
+    } else if (chatId) {
       const charStore = useCharactersStore();
       const character = charStore.getCachedCharacter(characterId);
       if (character) {
         character.chat_id = chatId;
         chatsList.value.unshift({
           id: chatId,
-          character: character,
+          character,
           last_message: {
             content: lastMessageContent,
             id: 0,
             role: "assistant",
             created_at: new Date().toISOString(),
-          } as Message,
+          },
           created_at: new Date().toISOString(),
         });
       }
@@ -309,15 +529,21 @@ export const useChatsStore = defineStore("chats", () => {
     isChatsLoading,
     isChatsLoaded,
     fetchChatsList,
+    removeChatFromList,
 
     chatCache,
     activeCharacterId,
     activeChatState,
     isLoadingHistory,
     isSending,
+    insufficientBalanceFlag,
     enterChat,
     sendMessage,
+    stopGeneration,
     loadHistory,
     retryMessage,
+    regenerateMessage,
+    editMessage,
+    deleteMessage,
   };
 });

@@ -15,7 +15,7 @@ const router = createRouter({
       path: "/",
       name: "characters",
       component: () => import("@/views/CharactersView.vue"),
-      meta: { layout: "DefaultLayout", title: "Персонажи" },
+      meta: { layout: "DefaultLayout", title: "Витрина" },
     },
     {
       path: "/character/:id",
@@ -24,16 +24,22 @@ const router = createRouter({
       meta: { layout: "BlankLayout" },
     },
     {
-      path: "/chats",
-      name: "chats",
-      component: () => import("@/views/ChatsView.vue"),
-      meta: { layout: "DefaultLayout", title: "Чаты" },
+      path: "/character/:id/edit",
+      name: "character-edit",
+      component: () => import("@/views/CharacterEditorView.vue"),
+      meta: { layout: "BlankLayout" },
     },
     {
       path: "/create",
       name: "create",
-      component: () => import("@/views/CreateView.vue"),
+      component: () => import("@/views/CharacterEditorView.vue"),
       meta: { layout: "BlankLayout" },
+    },
+    {
+      path: "/chats",
+      name: "chats",
+      component: () => import("@/views/ChatsView.vue"),
+      meta: { layout: "DefaultLayout", title: "Диалоги" },
     },
     {
       path: "/store",
@@ -51,7 +57,7 @@ const router = createRouter({
       path: "/settings",
       name: "settings",
       component: () => import("@/views/SettingsView.vue"),
-      meta: { layout: "DefaultLayout", title: "Профиль" },
+      meta: { layout: "DefaultLayout", title: "Кабинет" },
     },
     {
       path: "/chat/:id",

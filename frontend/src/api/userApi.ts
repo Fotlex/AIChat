@@ -1,17 +1,29 @@
 import apiClient from "./apiClient";
-import type { RedeemPromocodeResponse, User } from "@/types";
+import type {
+  AuthorProfileResponse,
+  RedeemPromocodeResponse,
+  SettingsInfoResponse,
+  User,
+} from "@/types";
 
 export const getUser = async (): Promise<User> => {
   const response = await apiClient.get<User>("/users/me/");
   return response.data;
 };
 
-export const getSettingsInfo = async () => {
-  const response = await apiClient.get("/users/settings/info/");
+export const claimDailyBonusApi = async (): Promise<number> => {
+  const response = await apiClient.post("/users/daily-bonus/claim/");
+  return response.status;
+};
+
+export const getSettingsInfo = async (): Promise<SettingsInfoResponse> => {
+  const response = await apiClient.get<SettingsInfoResponse>(
+    "/users/settings/info/",
+  );
   return response.data;
 };
 
-export const updatePreferredLLm = async (llmId: number) => {
+export const updatePreferredLLm = async (llmId: number): Promise<void> => {
   await apiClient.post("/users/settings/update-llm/", { llm_id: llmId });
 };
 
@@ -32,7 +44,11 @@ export const updateProfile = async (username: string) => {
   return response.data;
 };
 
-export const getAuthorProfile = async (userId: number) => {
-  const response = await apiClient.get(`/users/${userId}/profile/`);
+export const getAuthorProfile = async (
+  userId: number,
+): Promise<AuthorProfileResponse> => {
+  const response = await apiClient.get<AuthorProfileResponse>(
+    `/users/${userId}/profile/`,
+  );
   return response.data;
 };

@@ -15,16 +15,22 @@ const scheduleIdle =
 
 export function setupRoutePrefetcher(router: Router) {
   const getLazyRoutes = () => {
+    const seen = new Set<unknown>();
     return router
       .getRoutes()
-      .filter((route) => typeof route.components?.default === "function")
+      .filter((route) => {
+        const comp = route.components?.default;
+        if (typeof comp !== "function" || seen.has(comp)) return false;
+        seen.add(comp);
+        return true;
+      })
       .map((route) => ({
         name: String(route.name),
-        load: route.components!.default as () => Promise<any>,
+        load: route.components!.default as () => Promise<unknown>,
       }));
   };
 
-  let queue: ReturnType<typeof getLazyRoutes> = [];
+  const queue = getLazyRoutes();
   let currentIndex = 0;
   let isPaused = false;
   let isFetching = false;
@@ -65,7 +71,6 @@ export function setupRoutePrefetcher(router: Router) {
 
   const waitForIdleAndResume = () => {
     if (isPaused) return;
-
     networkTracker.onIdle(() => {
       prefetchStep();
     });
@@ -84,7 +89,6 @@ export function setupRoutePrefetcher(router: Router) {
     }
   };
 
-  queue = getLazyRoutes();
   startPrefetch();
 
   router.beforeEach((_to, _from, next) => {

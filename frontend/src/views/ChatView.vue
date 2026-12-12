@@ -1,24 +1,33 @@
 <script setup lang="ts">
 import { ref, onMounted, computed, watch, nextTick } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import type { Message } from "@/types";
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import { useChatsStore } from "@/store/chats";
 import { useUserStore } from "@/store/user";
 import { useCharactersStore } from "@/store/characters";
+import { usePreferencesStore } from "@/store/preferences";
+import { useToast } from "@/composables/useToast";
 import { getCharacterById } from "@/api/charactersApi";
 import ChatHeader from "@/components/ChatHeader.vue";
+import ChatMessageBubble from "@/components/ChatMessageBubble.vue";
+import ModelPickerSheet from "@/components/ModelPickerSheet.vue";
+import PhotoLightbox from "@/components/ui/PhotoLightbox.vue";
+import AppIcon from "@/components/ui/AppIcon.vue";
 
 const route = useRoute();
 const router = useRouter();
 const chatsStore = useChatsStore();
 const userStore = useUserStore();
 const charStore = useCharactersStore();
+const prefs = usePreferencesStore();
+const { showToast } = useToast();
 
 const characterId = Number(route.params.id);
 const parentRef = ref<HTMLElement | null>(null);
 const messageInput = ref("");
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
+const isModelSheetOpen = ref(false);
+const isPhotoOpen = ref(false);
 
 const character = computed(
   () => charStore.getCachedCharacter(characterId) || null,
@@ -30,6 +39,13 @@ const messages = computed(() => {
   return chatsStore.chatCache.get(chatsStore.activeCharacterId)?.messages ?? [];
 });
 
+const lastAssistantIndex = computed(() => {
+  for (let i = messages.value.length - 1; i >= 0; i--) {
+    if (messages.value[i]?.role === "assistant") return i;
+  }
+  return -1;
+});
+
 const lastMsgLen = computed(() => {
   const arr = messages.value;
   return arr.length ? arr[arr.length - 1]!.content.length : 0;
@@ -39,7 +55,7 @@ const rowVirtualizer = useVirtualizer(
   computed(() => ({
     count: messages.value.length,
     getScrollElement: () => parentRef.value,
-    estimateSize: () => 70,
+    estimateSize: () => 76,
     overscan: 8,
     getItemKey: (index) => messages.value[index]?.id ?? index,
   })),
@@ -62,6 +78,9 @@ const scrollToBottom = (behavior: ScrollBehavior = "auto") => {
 };
 
 onMounted(async () => {
+  if (!userStore.isSettingsLoaded) {
+    userStore.loadSettingsInfo();
+  }
   if (!charStore.getCachedCharacter(characterId)) {
     try {
       const fetched = await getCharacterById(characterId);
@@ -80,7 +99,7 @@ watch(
   () => {
     if (chatsStore.isLoadingHistory || !parentRef.value) return;
     const el = parentRef.value;
-    const isNearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+    const isNearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 180;
     if (isNearBottom) {
       scrollToBottom(chatsStore.isSending ? "auto" : "smooth");
     }
@@ -112,11 +131,40 @@ const onInputResize = () => {
   const el = textareaRef.value;
   if (!el) return;
   el.style.height = "24px";
-  el.style.height = `${Math.min(el.scrollHeight, 96)}px`;
+  el.style.height = `${Math.min(el.scrollHeight, 108)}px`;
+};
+
+const insertActionSyntax = () => {
+  const el = textareaRef.value;
+  if (!el) return;
+  const start = el.selectionStart ?? messageInput.value.length;
+  const end = el.selectionEnd ?? messageInput.value.length;
+  const val = messageInput.value;
+
+  if (start !== end) {
+    const selected = val.slice(start, end);
+    messageInput.value = `${val.slice(0, start)}*${selected}*${val.slice(end)}`;
+    nextTick(() => {
+      el.focus();
+      el.setSelectionRange(end + 2, end + 2);
+      onInputResize();
+    });
+  } else {
+    messageInput.value = `${val.slice(0, start)}**${val.slice(end)}`;
+    nextTick(() => {
+      el.focus();
+      el.setSelectionRange(start + 1, start + 1);
+      onInputResize();
+    });
+  }
 };
 
 const sendMessage = async () => {
-  if (!messageInput.value.trim() || chatsStore.isSending) return;
+  if (chatsStore.isSending) {
+    chatsStore.stopGeneration();
+    return;
+  }
+  if (!messageInput.value.trim()) return;
   const text = messageInput.value;
   messageInput.value = "";
   if (textareaRef.value) {
@@ -126,23 +174,49 @@ const sendMessage = async () => {
   await chatsStore.sendMessage(text);
 };
 
-const retry = (msg: Message) => chatsStore.retryMessage(msg);
+const handleSelectModel = async (id: number) => {
+  const ok = await userStore.selectLlm(id);
+  if (ok) {
+    const model = userStore.llms.find((m) => m.id === id);
+    if (model) showToast(`Модель: ${model.name}`, "info");
+    isModelSheetOpen.value = false;
+  }
+};
 
-const formatTime = (iso: string) =>
-  new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const handleCopy = async (content: string) => {
+  try {
+    await navigator.clipboard.writeText(content);
+    showToast("Скопировано", "info");
+  } catch {
+    showToast("Не удалось скопировать", "error");
+  }
+};
+
+const handleMeasure = () => {
+  rowVirtualizer.value.measure();
+};
 </script>
 
 <template>
   <div class="chat-layout">
-    <div class="cosmic-backdrop" aria-hidden="true"></div>
-
     <ChatHeader
       :character="character"
       :balance="userStore.balance"
+      :active-model="userStore.activeLlm"
       @back="router.back()"
+      @open-photo="isPhotoOpen = true"
+      @open-profile="
+        router.push({ name: 'character-detail', params: { id: characterId } })
+      "
+      @open-models="isModelSheetOpen = true"
+      @open-store="router.push('/store')"
     />
 
     <main ref="parentRef" class="messages-container" @scroll="handleScroll">
+      <div v-if="chatsStore.isLoadingHistory" class="history-loader">
+        <div class="spinner-small"></div>
+      </div>
+
       <div class="virtual-sizer" :style="{ height: `${totalSize}px` }">
         <div
           v-for="virtualRow in virtualRows"
@@ -152,91 +226,109 @@ const formatTime = (iso: string) =>
           :data-index="virtualRow.index"
           :ref="(el) => rowVirtualizer.measureElement(el as HTMLElement)"
         >
-          <div
+          <ChatMessageBubble
             v-if="messages[virtualRow.index]"
-            class="message-row"
-            :class="{
-              'row-user': messages[virtualRow.index]!.role === 'user',
-              'row-assistant': messages[virtualRow.index]!.role === 'assistant',
-            }"
-          >
-            <div class="bubble">
-              <div class="bubble-text">
-                {{ messages[virtualRow.index]!.content }}
-              </div>
-              <div class="bubble-meta">
-                {{ formatTime(messages[virtualRow.index]!.created_at) }}
-                <span
-                  v-if="messages[virtualRow.index]!.is_pending"
-                  class="status-icon pending"
-                  >🕒</span
-                >
-                <span
-                  v-else-if="messages[virtualRow.index]!.is_error"
-                  class="status-icon error"
-                  @click="retry(messages[virtualRow.index]!)"
-                  >⚠️</span
-                >
-              </div>
-            </div>
-          </div>
+            :message="messages[virtualRow.index]!"
+            :is-last-assistant="virtualRow.index === lastAssistantIndex"
+            :is-sending="chatsStore.isSending"
+            :highlight-actions="prefs.highlightActions"
+            @retry="chatsStore.retryMessage"
+            @regenerate="chatsStore.regenerateMessage"
+            @edit="(p) => chatsStore.editMessage(p.id, p.content)"
+            @delete="chatsStore.deleteMessage"
+            @copy="handleCopy"
+            @resized="handleMeasure"
+          />
         </div>
       </div>
-
-      <div v-if="chatsStore.isLoadingHistory" class="history-loader">
-        <div class="spinner-small"></div>
-      </div>
     </main>
+
+    <div v-if="chatsStore.insufficientBalanceFlag" class="low-balance-banner">
+      <span>Недостаточно кристаллов для ответа</span>
+      <button type="button" @click="router.push('/store')">Пополнить →</button>
+    </div>
 
     <footer class="chat-footer">
       <div class="chat-footer-inner">
         <div class="input-wrapper">
+          <button
+            type="button"
+            class="action-syntax-btn"
+            title="Вставить действие *текст*"
+            aria-label="Вставить действие в звёздочках"
+            @click="insertActionSyntax"
+          >
+            *
+          </button>
+
           <textarea
             ref="textareaRef"
             v-model="messageInput"
-            @input="onInputResize"
             placeholder="Написать сообщение..."
             class="message-input"
             rows="1"
+            @input="onInputResize"
             @keydown.enter.exact.prevent="sendMessage"
           ></textarea>
+
           <button
-            @click="sendMessage"
+            type="button"
             class="send-button"
-            :disabled="!messageInput.trim() || chatsStore.isSending"
-            aria-label="Отправить"
+            :class="{ stopping: chatsStore.isSending }"
+            :disabled="!chatsStore.isSending && !messageInput.trim()"
+            :aria-label="chatsStore.isSending ? 'Остановить' : 'Отправить'"
+            @click="sendMessage"
           >
-            <i-local-send />
+            <AppIcon
+              :name="chatsStore.isSending ? 'stop' : 'arrow-up'"
+              :size="17"
+            />
           </button>
         </div>
       </div>
     </footer>
+
+    <ModelPickerSheet
+      :open="isModelSheetOpen"
+      :models="userStore.llms"
+      :selected-id="userStore.currentUser?.preferred_llm_id"
+      @close="isModelSheetOpen = false"
+      @select="handleSelectModel"
+    />
+
+    <PhotoLightbox
+      v-if="character"
+      :open="isPhotoOpen"
+      :src="character.photo || '/default-avatar.png'"
+      :alt="character.name"
+      :caption="character.name"
+      @close="isPhotoOpen = false"
+    />
   </div>
 </template>
 
 <style scoped>
 .chat-layout {
   position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   height: 100vh;
   height: 100dvh;
-  background: var(--bg-base);
   overflow: hidden;
 }
 
 .messages-container {
   position: relative;
-  z-index: 1;
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 0 12px;
-  padding-top: calc(60px + env(safe-area-inset-top));
+  padding: 12px 12px 16px;
   contain: strict;
   width: 100%;
-  max-width: var(--app-max-width);
+  max-width: 920px;
   margin: 0 auto;
 }
 
@@ -250,68 +342,47 @@ const formatTime = (iso: string) =>
   top: 0;
   left: 0;
   width: 100%;
-  padding: 4px 0;
+  padding: 5px 0;
   box-sizing: border-box;
 }
 
-.message-row {
+.low-balance-banner {
+  max-width: 920px;
+  width: calc(100% - 24px);
+  margin: 0 auto 8px;
+  padding: 9px 14px;
+  border-radius: var(--radius-md);
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: var(--danger);
   display: flex;
-  width: 100%;
-}
-.row-user {
-  justify-content: flex-end;
-}
-.row-assistant {
-  justify-content: flex-start;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 700;
 }
 
-.bubble {
-  max-width: 85%;
-  padding: 10px 14px;
-  border-radius: 18px;
-  font-family: var(--chat-font-family);
-  font-size: var(--chat-font-size);
-  line-height: 1.45;
-  word-wrap: break-word;
-  white-space: pre-wrap;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
-}
-
-.row-user .bubble {
-  background: var(--chat-bubble-user);
-  color: #fff;
-  border-bottom-right-radius: 4px;
-}
-
-.row-assistant .bubble {
-  background: var(--chat-bubble-ai);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-primary);
-  border-bottom-left-radius: 4px;
-}
-
-.bubble-meta {
-  font-size: 10px;
-  opacity: 0.65;
-  text-align: right;
-  margin-top: 4px;
-  display: flex;
-  justify-content: flex-end;
-  gap: 4px;
+.low-balance-banner button {
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: var(--accent-gradient);
+  color: var(--text-on-accent);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
 }
 
 .chat-footer {
-  position: relative;
-  z-index: 10;
   flex-shrink: 0;
-  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
   background: var(--bg-chrome);
   border-top: 1px solid var(--border-subtle);
 }
 
 .chat-footer-inner {
   width: 100%;
-  max-width: var(--app-max-width);
+  max-width: 920px;
   margin: 0 auto;
 }
 
@@ -319,18 +390,36 @@ const formatTime = (iso: string) =>
   display: flex;
   align-items: flex-end;
   gap: 8px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
   border-radius: 22px;
-  padding: 6px 8px 6px 14px;
+  padding: 6px 7px;
+}
+
+.action-syntax-btn {
+  flex-shrink: 0;
+  width: 30px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 17px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .message-input {
   flex: 1;
+  min-width: 0;
   background: transparent;
   border: none;
   color: var(--text-primary);
-  padding: 4px 0;
+  padding: 5px 2px;
   outline: none;
   resize: none;
   height: 24px;
@@ -346,42 +435,38 @@ const formatTime = (iso: string) =>
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  color: #fff;
+  color: var(--text-on-accent);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  transition: transform 0.12s ease;
 }
+
+.send-button.stopping {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+}
+
 .send-button:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .history-loader {
-  position: absolute;
-  top: 60px;
-  left: 0;
-  width: 100%;
   display: flex;
   justify-content: center;
-  padding: 10px;
-  pointer-events: none;
+  padding: 6px 0 12px;
 }
 
 .spinner-small {
-  width: 16px;
-  height: 16px;
-  border: 2px solid rgba(255, 255, 255, 0.2);
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--border-strong);
   border-top-color: var(--accent-primary);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
-}
-
-.status-icon {
-  font-size: 10px;
-}
-.error {
-  color: var(--danger);
-  cursor: pointer;
 }
 
 @keyframes spin {

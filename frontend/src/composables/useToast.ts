@@ -3,7 +3,7 @@ import { ref } from "vue";
 export interface Toast {
   id: number;
   message: string;
-  type: "success" | "error";
+  type: "success" | "error" | "info";
 }
 
 const toasts = ref<Toast[]>([]);
@@ -12,7 +12,7 @@ let toastId = 0;
 export function useToast() {
   const showToast = (
     message: string,
-    type: "success" | "error" = "success",
+    type: "success" | "error" | "info" = "success",
   ) => {
     const id = ++toastId;
     toasts.value.push({ id, message, type });
